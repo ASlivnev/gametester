@@ -1,0 +1,12 @@
+[
+  {"action": "wait", "ms": 2000},
+  {"action": "screenshot", "name": "menu"},
+  {"action": "clickImage", "template": "templates/play_button.png", "threshold": 0.8, "timeoutMs": 20000},
+  {"action": "wait", "ms": 2000},
+  {"action": "key", "key": "ArrowRight", "holdMs": 1500},
+  {"action": "key", "key": "Space"},
+  {"action": "drag", "x": 0.3, "y": 0.5, "toX": 0.7, "toY": 0.5},
+  {"action": "click", "x": 0.5, "y": 0.8},
+  {"action": "wait", "ms": 1000},
+  {"action": "screenshot", "name": "gameplay"}
+]

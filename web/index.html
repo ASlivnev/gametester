@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Tester</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, sans-serif; background: #14161b; color: #e3e5ea; }
+  header { padding: 10px 20px; border-bottom: 1px solid #2a2e37; display: flex; align-items: center; gap: 14px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header small { color: #8a90a0; }
+  #slotsBox { margin-left: auto; color: #aab0c0; display: flex; align-items: center; gap: 8px; }
+  #slotsBox select { background: #12141a; color: #e3e5ea; border: 1px solid #343946; border-radius: 6px; padding: 4px; }
+  .layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 52px); }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  nav { border-right: 1px solid #2a2e37; padding: 12px; }
+  nav .navbtn { display: block; width: 100%; text-align: left; background: none; color: #e3e5ea; font-weight: 600; padding: 8px 10px; border-radius: 6px; }
+  nav .navbtn:hover, nav .navbtn.on { background: #242833; }
+  nav h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #8a90a0; margin: 16px 6px 6px; }
+  .roomlist { list-style: none; margin: 0; padding: 0; }
+  .roomlist li { padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+  .roomlist li:hover { background: #242833; }
+  .roomlist li.on { background: #2a3142; }
+  .roomlist .rn { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .roomlist .rs { color: #8a90a0; font-size: 12px; margin-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #52525b; flex: none; }
+  .dot.running { background: #22c55e; box-shadow: 0 0 6px #22c55e; } .dot.waiting, .dot.queued { background: #eab308; }
+  .content { padding: 16px; min-width: 0; }
+  .card { background: #1c1f26; border: 1px solid #2a2e37; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; color: #aab0c0; text-transform: uppercase; letter-spacing: .04em; }
+  input[type=url], input[type=text], textarea, select.field { width: 100%; background: #12141a; color: #e3e5ea; border: 1px solid #343946; border-radius: 6px; padding: 8px 10px; font: inherit; }
+  textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; min-height: 140px; resize: vertical; }
+  label { display: flex; align-items: center; gap: 6px; margin: 8px 0; color: #aab0c0; }
+  details summary { cursor: pointer; color: #aab0c0; margin: 10px 0 6px; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.1); }
+  button.danger { background: #b93a3a; }
+  button.ghost { background: #2a2e37; font-weight: 400; padding: 5px 10px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: #f87171; min-height: 1em; margin-top: 6px; }
+  .muted { color: #8a90a0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .row a { color: #93b4ff; word-break: break-all; }
+  .grid2 { display: grid; grid-template-columns: 420px 1fr; gap: 16px; }
+  @media (max-width: 1200px) { .grid2 { grid-template-columns: 1fr; } }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 10px; font-weight: 600; white-space: nowrap; }
+  .b-queued, .b-waiting { background: #854d0e; } .b-running { background: #1d4ed8; } .b-passed { background: #15803d; }
+  .b-errors { background: #a16207; } .b-failed { background: #b91c1c; } .b-stopped, .b-idle { background: #52525b; }
+  .runs { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; }
+  .runs li { padding: 7px 8px; border-radius: 6px; cursor: pointer; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+  .runs li:hover { background: #242833; } .runs li.active { background: #2a3142; }
+  .runs .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .runs .meta { grid-column: 2; color: #8a90a0; font-size: 12px; }
+  .screen { position: relative; width: 100%; aspect-ratio: 1280 / 820; background: #000; border-radius: 6px; overflow: hidden; }
+  .screen iframe { width: 100%; height: 100%; border: 0; }
+  pre { background: #12141a; border: 1px solid #2a2e37; border-radius: 6px; padding: 10px; margin: 0; max-height: 300px; overflow: auto; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .shots a { color: #aab0c0; font-size: 12px; text-decoration: none; }
+  .shots img { width: 100%; border-radius: 4px; border: 1px solid #2a2e37; display: block; margin-bottom: 4px; }
+  .tabs { display: flex; gap: 6px; margin: 12px 0 8px; } .tabs button.on { background: #3b82f6; }
+  .programs { display: grid; gap: 6px; }
+  .program { display: block; margin: 0; padding: 7px 10px; border: 1px solid #343946; border-radius: 6px; cursor: pointer; background: #12141a; }
+  .program input { display: none; } .program b { color: #e3e5ea; }
+  .program span { display: block; color: #8a90a0; font-size: 12px; margin-top: 2px; }
+  .program.on { border-color: #3b82f6; background: #18213a; } .program.off { opacity: .45; }
+  .rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .roomcard { background: #1c1f26; border: 1px solid #2a2e37; border-radius: 8px; overflow: hidden; }
+  .roomcard .thumb { aspect-ratio: 16 / 9; background: #000 center / cover no-repeat; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #52525b; }
+  .roomcard .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .roomcard .body { padding: 10px 12px; }
+  .roomcard .title { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }
+  .roomcard .info { color: #8a90a0; font-size: 12px; min-height: 34px; }
+  .tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px; }
+  .tpl .name { font-weight: 700; font-size: 15px; }
+  .tpl .learn { font-size: 12px; color: #aab0c0; margin: 8px 0; }
+  .tpl .learn div { margin: 2px 0; }
+  h1.room { font-size: 20px; margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎮 Game Tester</h1>
+  <small>комнаты · шаблоны игр · Playwright + OpenCV</small>
+  <div id="slotsBox">
+    <span id="slotsText"></span>
+    <span>одновременно до</span>
+    <select id="slotsMax"></select>
+    <span>комнат</span>
+  </div>
+</header>
+<div class="layout">
+  <nav>
+    <button class="navbtn" data-view="overview">🗺 Обзор всех комнат</button>
+    <h3>Комнаты</h3>
+    <ul class="roomlist" id="roomList"></ul>
+    <button class="ghost" id="addRoom" style="margin:8px 4px">＋ Новая комната</button>
+    <h3>Игры</h3>
+    <button class="navbtn" data-view="templates">🗂 Шаблоны игр</button>
+  </nav>
+  <div class="content">
+    <!-- Обзор -->
+    <section id="vOverview" hidden>
+      <div class="rooms" id="roomCards"></div>
+    </section>
+
+    <!-- Комната -->
+    <section id="vRoom" hidden>
+      <div class="row" style="margin-bottom:14px">
+        <h1 class="room" id="roomTitle"></h1>
+        <button class="ghost" id="roomRename">✎ Переименовать</button>
+        <span style="flex:1"></span>
+        <button class="danger" id="roomStop">■ Остановить всё в комнате</button>
+        <button class="ghost" id="roomDelete">🗑 Удалить комнату</button>
+      </div>
+      <div class="grid2">
+        <div>
+          <div class="card">
+            <h2>Запуск</h2>
+            <div class="row">
+              <select class="field" id="r-tpl" style="flex:1"></select>
+            </div>
+            <div class="row">
+              <button class="ghost" id="r-saveNew">💾 Сохранить как шаблон</button>
+              <button class="ghost" id="r-saveTpl" hidden>↻ Обновить шаблон</button>
+            </div>
+            <div id="r-form"></div>
+            <div style="margin-top:12px"><button id="r-start">▶ Запустить в этой комнате</button></div>
+            <div class="err" id="r-err"></div>
+          </div>
+          <div class="card">
+            <h2>Прогоны комнаты</h2>
+            <ul class="runs" id="runs"><li class="muted">Пока пусто</li></ul>
+          </div>
+        </div>
+        <div>
+          <div class="card">
+            <h2>Экран комнаты (живой)</h2>
+            <div class="screen"><iframe id="vnc" title="Экран"></iframe></div>
+            <div class="muted" style="margin-top:6px">Мышью и клавиатурой можно играть вручную. Headless-прогоны тут не видны.</div>
+          </div>
+          <div class="card" id="detail" hidden>
+            <h2>Результат</h2>
+            <div class="row">
+              <span class="badge" id="dStatus"></span>
+              <a id="dUrl" target="_blank" rel="noopener"></a>
+              <button class="danger" id="dStop" hidden>■ Стоп</button>
+              <button class="ghost" id="dRerun">↻ Повторить</button>
+            </div>
+            <div class="row muted" id="dMeta"></div>
+            <div class="err" id="dError"></div>
+            <div class="tabs">
+              <button class="ghost on" data-tab="log">Лог прогона</button>
+              <button class="ghost" data-tab="console">Консоль браузера</button>
+            </div>
+            <pre id="dLog"></pre>
+            <h2 style="margin-top:16px">Скриншоты</h2>
+            <div class="shots" id="dShots"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Шаблоны -->
+    <section id="vTemplates" hidden>
+      <div class="card" id="tEditor">
+        <h2 id="tEditorTitle">Новый шаблон игры</h2>
+        <input type="text" id="t-name" placeholder="Название, например «Word builder — Playgama»">
+        <div id="t-form" style="margin-top:8px"></div>
+        <input type="text" id="t-note" placeholder="Заметка (необязательно)" style="margin-top:8px">
+        <div class="row" style="margin-top:12px">
+          <button id="t-save">💾 Сохранить шаблон</button>
+          <button class="ghost" id="t-cancel" hidden>Отмена</button>
+        </div>
+        <div class="err" id="t-err"></div>
+        <div class="muted">У каждого шаблона своё обучение бота. Если бот уже учился на этой ссылке — опыт переносится в шаблон.</div>
+      </div>
+      <div class="tpls" id="tplList"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const statusText = { queued: 'в очереди', waiting: 'ждёт места', running: 'идёт', passed: 'ОК', errors: 'ошибки в консоли', failed: 'провал', stopped: 'остановлен', idle: 'свободна' };
+const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
+let programs = [], programNames = {}, rooms = [], templates = [], slots = { used: 0, max: 2 };
+let view = 'overview', roomId = null, selected = null, tab = 'log', lastDetail = null, selectedWasActive = false, editingTpl = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+const post = (path, body, method = 'POST') => api(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+function fmtTime(t) { return new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+function badge(el, s) { el.className = 'badge b-' + s; el.textContent = statusText[s] || s; }
+function clock(sec) { sec = Math.max(0, Math.floor(sec)); return [sec / 3600, sec % 3600 / 60, sec % 60].map((n) => String(Math.floor(n)).padStart(2, '0')).join(':'); }
+function progress(j) { return j && j.started ? clock((Date.now() - new Date(j.started)) / 1000) + ' из ' + clock((j.sessionMinutes || 0) * 60) : ''; }
+function flags(j) { return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp ? '🌐 WARP' : ''].filter(Boolean).join(' · '); }
+function jobTitle(j) { return j.templateName ? '🗂 ' + j.templateName : j.url; }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+
+// ---------- форма запуска / шаблона (одна разметка на оба места) ----------
+function formHTML(p) {
+  return `
+    <input type="url" id="${p}-url" placeholder="https://... — ссылка на игру">
+    <div class="muted" style="margin:10px 0 6px">Программа бота</div>
+    <div class="programs" id="${p}-programs">${programs.map((g, i) => `
+      <label class="program"><input type="radio" name="${p}-prog" value="${g.id}" ${i ? '' : 'checked'}><b>${esc(g.name)}</b><span>${esc(g.description)}</span></label>`).join('')}
+    </div>
+    <label>Игровая сессия <input type="number" id="${p}-session" value="60" min="1" max="480" style="width:70px"> мин</label>
+    <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
+    <label><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
+    <label><input type="checkbox" id="${p}-loop"> 🔁 Гонять по кругу (только без рекламы)</label>
+    <label><input type="checkbox" id="${p}-headless"> Без окна (headless)</label>
+    <details>
+      <summary>Свой сценарий вместо программы (JSON)</summary>
+      <label><input type="checkbox" id="${p}-repeat" checked> Повторять сценарий всю сессию</label>
+      <textarea id="${p}-scenario" spellcheck="false" placeholder='[{"action": "click", "x": 0.5, "y": 0.6}, {"action": "autoplay", "ms": 300000}]'></textarea>
+    </details>`;
+}
+function setupForm(p) {
+  const paint = () => {
+    const custom = $(p + '-scenario').value.trim() !== '';
+    document.querySelectorAll(`#${p}-programs .program`).forEach((el) => {
+      el.classList.toggle('on', el.querySelector('input').checked && !custom);
+      el.classList.toggle('off', custom);
+    });
+    if ($(p + '-loop').checked) $(p + '-noAds').checked = true;
+    $(p + '-noAds').disabled = $(p + '-loop').checked;
+  };
+  document.querySelectorAll(`input[name=${p}-prog]`).forEach((r) => r.onchange = paint);
+  $(p + '-scenario').oninput = paint;
+  $(p + '-loop').onchange = paint;
+  paint();
+  return paint;
+}
+const painters = {};
+function readForm(p) {
+  let scenario = null;
+  const raw = $(p + '-scenario').value.trim();
+  if (raw) { try { scenario = JSON.parse(raw); } catch (e) { throw new Error('Сценарий — не валидный JSON: ' + e.message); } }
+  const prog = document.querySelector(`input[name=${p}-prog]:checked`);
+  return {
+    url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: parseInt($(p + '-session').value, 10),
+    noAds: $(p + '-noAds').checked, warp: $(p + '-warp').checked, loop: $(p + '-loop').checked,
+    headless: $(p + '-headless').checked, repeat: $(p + '-repeat').checked, scenario,
+  };
+}
+function fillForm(p, t) {
+  $(p + '-url').value = t.url || '';
+  const r = document.querySelector(`input[name=${p}-prog][value="${t.program || 'player'}"]`); if (r) r.checked = true;
+  $(p + '-session').value = t.sessionMinutes || 60;
+  for (const k of ['noAds', 'warp', 'loop', 'headless']) $(p + '-' + k).checked = !!t[k];
+  $(p + '-repeat').checked = t.repeat !== false;
+  $(p + '-scenario').value = t.scenario ? JSON.stringify(t.scenario, null, 2) : '';
+  painters[p]();
+}
+
+// ---------- навигация ----------
+function go(v, id) {
+  view = v; roomId = id || null;
+  location.hash = v === 'room' ? 'room/' + id : v;
+  $('vOverview').hidden = v !== 'overview'; $('vRoom').hidden = v !== 'room'; $('vTemplates').hidden = v !== 'templates';
+  document.querySelectorAll('.navbtn').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  if (v === 'room') openRoom(id);
+  if (v === 'templates') loadTemplates();
+  renderRooms();
+}
+document.querySelectorAll('.navbtn').forEach((b) => b.onclick = () => go(b.dataset.view));
+
+// ---------- комнаты ----------
+function roomInfo(r) {
+  const j = r.current;
+  if (r.status === 'running') return `${esc(jobTitle(j))}<br>${esc(programNames[j.program] || '')} · ${progress(j)}${flags(j) ? ' · ' + flags(j) : ''}`;
+  if (r.status === 'waiting') return `${esc(jobTitle(j))}<br>ждёт свободного места (играют ${slots.used} из ${slots.max})`;
+  if (r.status === 'queued') return `в очереди: ${r.queued}`;
+  if (r.last) return `последний: ${esc(jobTitle(r.last))}<br>${statusText[r.last.status] || r.last.status} · ${fmtTime(r.last.finished)}`;
+  return 'свободна';
+}
+const thumbAt = {};
+function renderRooms() {
+  const ul = $('roomList'); ul.innerHTML = '';
+  for (const r of rooms) {
+    const li = document.createElement('li'); if (view === 'room' && r.id === roomId) li.className = 'on';
+    const sub = r.status === 'running' ? jobTitle(r.current) + ' · ' + progress(r.current) : r.status === 'idle' ? 'свободна' : statusText[r.status];
+    li.innerHTML = `<div class="rn"><span class="dot ${r.status}"></span>${esc(r.name)}</div><div class="rs">${esc(sub)}</div>`;
+    li.onclick = () => go('room', r.id);
+    ul.append(li);
+  }
+  $('slotsText').textContent = `играют ${slots.used}`;
+  if (view !== 'overview') return;
+  const box = $('roomCards');
+  // карточки пересобираем, только если поменялся состав комнат — иначе миниатюры мигают
+  if (box.dataset.ids !== rooms.map((r) => r.id).join()) {
+    box.dataset.ids = rooms.map((r) => r.id).join(); box.innerHTML = '';
+    for (const r of rooms) {
+      const c = document.createElement('div'); c.className = 'roomcard'; c.id = 'rc-' + r.id;
+      c.innerHTML = `<div class="thumb"><span>нет кадра</span></div><div class="body"><div class="title"><span class="dot"></span><span class="nm"></span><span style="flex:1"></span><span class="badge"></span></div><div class="info"></div><div class="row" style="margin:8px 0 0"><button class="ghost op">Открыть</button><button class="danger st">■ Стоп</button></div></div>`;
+      c.querySelector('.thumb').onclick = c.querySelector('.op').onclick = () => go('room', r.id);
+      c.querySelector('.st').onclick = () => stopRoom(r.id);
+      box.append(c);
+    }
+  }
+  for (const r of rooms) {
+    const c = $('rc-' + r.id); if (!c) continue;
+    c.querySelector('.dot').className = 'dot ' + r.status;
+    c.querySelector('.nm').textContent = r.name;
+    badge(c.querySelector('.badge'), r.status);
+    c.querySelector('.info').innerHTML = roomInfo(r);
+    c.querySelector('.st').hidden = !(r.status === 'running' || r.status === 'waiting' || r.status === 'queued');
+    if (r.frameAt && thumbAt[r.id] !== r.frameAt) {
+      thumbAt[r.id] = r.frameAt;
+      const img = new Image(); img.onload = () => { const t = c.querySelector('.thumb'); t.innerHTML = ''; t.append(img); };
+      img.src = 'api/rooms/' + r.id + '/frame?t=' + Date.now();
+    }
+  }
+}
+async function refreshRooms() {
+  const d = await api('api/rooms');
+  rooms = d.rooms; slots = { used: d.slotsUsed, max: d.slotsMax };
+  if ($('slotsMax').value != slots.max) $('slotsMax').value = slots.max;
+  if (view === 'room' && !rooms.find((r) => r.id === roomId)) return go('overview');
+  if (view === 'room') $('roomTitle').textContent = rooms.find((r) => r.id === roomId).name;
+  renderRooms();
+}
+$('addRoom').onclick = async () => {
+  const name = prompt('Название комнаты', 'Комната ' + (rooms.length + 1)); if (name === null) return;
+  const r = await post('api/rooms', { name }); await refreshRooms(); go('room', r.id);
+};
+async function stopRoom(id) {
+  if (!confirm('Остановить всё в комнате? Идущий прогон прервётся, очередь и циклы очистятся.')) return;
+  await post('api/rooms/' + id + '/stop'); refresh();
+}
+$('roomStop').onclick = () => stopRoom(roomId);
+$('roomRename').onclick = async () => {
+  const r = rooms.find((x) => x.id === roomId); const name = prompt('Новое название', r.name);
+  if (name) { await post('api/rooms/' + roomId, { name }, 'PATCH'); refreshRooms(); }
+};
+$('roomDelete').onclick = async () => {
+  if (!confirm('Удалить комнату? Всё, что в ней идёт, остановится. История прогонов сохранится на диске.')) return;
+  try { await api('api/rooms/' + roomId, { method: 'DELETE' }); await refreshRooms(); go('overview'); } catch (e) { alert(e.message); }
+};
+
+// слоты
+for (let i = 1; i <= 8; i++) $('slotsMax').append(new Option(i, i));
+$('slotsMax').onchange = async () => {
+  const n = +$('slotsMax').value;
+  if (n > 2 && !confirm(`На сервере 2 ядра и рядом работает Akinator. ${n} игр одновременно — это сильное падение FPS у всех и риск нехватки памяти. Точно?`)) { $('slotsMax').value = slots.max; return; }
+  await post('api/settings', { maxParallel: n }, 'PUT'); refreshRooms();
+};
+
+// ---------- комната ----------
+function openRoom(id) {
+  selected = null; lastDetail = null; selectedWasActive = false; $('detail').hidden = true; $('runs').innerHTML = '<li class="muted">Пока пусто</li>';
+  $('vnc').src = 'vnc/' + id + '/vnc_lite.html?scale=true&path=' + encodeURIComponent(base.slice(1) + 'vnc/' + id + '/websockify');
+  $('r-err').textContent = '';
+  refresh();
+}
+function tplOptions(sel, current) {
+  sel.innerHTML = '';
+  sel.append(new Option('— без шаблона: ссылка и настройки вручную —', ''));
+  for (const t of templates) sel.append(new Option('🗂 ' + t.name, t.id));
+  sel.value = current || '';
+}
+$('r-tpl').onchange = () => {
+  const t = templates.find((x) => x.id === $('r-tpl').value);
+  if (t) fillForm('r', t);
+  $('r-saveTpl').hidden = !t;
+};
+$('r-start').onclick = async () => {
+  $('r-err').textContent = '';
+  try {
+    const body = readForm('r'); body.templateId = $('r-tpl').value;
+    const j = await post('api/rooms/' + roomId + '/runs', body);
+    selected = j.id; refresh();
+  } catch (e) { $('r-err').textContent = e.message; }
+};
+$('r-saveNew').onclick = async () => {
+  $('r-err').textContent = '';
+  try {
+    const f = readForm('r'); const name = prompt('Название шаблона', ''); if (!name) return;
+    const t = await post('api/templates', { ...f, name });
+    await loadTemplates(); $('r-tpl').value = t.id; $('r-saveTpl').hidden = false;
+  } catch (e) { $('r-err').textContent = e.message; }
+};
+$('r-saveTpl').onclick = async () => {
+  const t = templates.find((x) => x.id === $('r-tpl').value); if (!t) return;
+  try { await post('api/templates/' + t.id, { ...t, ...readForm('r') }, 'PUT'); await loadTemplates(); $('r-err').textContent = ''; alert('Шаблон «' + t.name + '» обновлён'); }
+  catch (e) { $('r-err').textContent = e.message; }
+};
+
+async function refreshRuns() {
+  const runs = await api('api/runs?room=' + roomId);
+  const ul = $('runs');
+  if (!runs.length) { ul.innerHTML = '<li class="muted">Пока пусто</li>'; return; }
+  ul.innerHTML = '';
+  for (const j of runs) {
+    const li = document.createElement('li'); if (j.id === selected) li.className = 'active';
+    const b = document.createElement('span'); badge(b, j.waiting ? 'waiting' : j.status);
+    const u = document.createElement('span'); u.className = 'url'; u.textContent = jobTitle(j); u.title = j.url;
+    const m = document.createElement('span'); m.className = 'meta';
+    m.textContent = [programNames[j.program], flags(j), fmtTime(j.created), j.sessionMinutes + ' мин', j.status === 'running' ? progress(j) : '',
+      j.loadMs ? 'загрузка ' + (j.loadMs / 1000).toFixed(1) + ' с' : '', j.consoleErrors ? 'ошибок: ' + j.consoleErrors : ''].filter(Boolean).join(' · ');
+    li.append(b, u, m); li.onclick = () => { selected = j.id; refresh(); }; ul.append(li);
+  }
+  if (!selected) selected = runs[0].id;
+}
+async function refreshDetail() {
+  if (!selected) return;
+  let d = await api('api/runs/' + encodeURIComponent(selected));
+  const active = (s) => s === 'running' || s === 'queued';
+  if (selectedWasActive && !active(d.job.status) && d.chainActive && d.chainActive !== selected) { // начался следующий круг
+    selected = d.chainActive; d = await api('api/runs/' + encodeURIComponent(selected));
+  }
+  selectedWasActive = active(d.job.status); lastDetail = d;
+  const j = d.job;
+  $('detail').hidden = false;
+  badge($('dStatus'), j.waiting ? 'waiting' : j.status);
+  $('dUrl').href = j.url; $('dUrl').textContent = jobTitle(j);
+  $('dStop').hidden = !(active(j.status) || d.chainActive);
+  $('dStop').textContent = j.loop ? '■ Остановить цикл' : '■ Стоп';
+  $('dMeta').textContent = [
+    'запуск ' + fmtTime(j.created), flags(j), j.status === 'running' ? progress(j) : '',
+    j.sessionMinutes ? 'сессия ' + j.sessionMinutes + ' мин' : '',
+    j.loadMs ? 'загрузка игры ' + (j.loadMs / 1000).toFixed(1) + ' с' : '',
+    'ошибок в консоли: ' + j.consoleErrors,
+    j.finished && !j.noAds ? 'реклама: показано ' + j.adsShown + ', закрыто ботом ' + j.adsClosed + (j.adsStuck ? ', НЕ закрылась ' + j.adsStuck : '') : '',
+    j.botActions ? 'действий бота: ' + j.botActions : '', j.headless ? 'headless' : '',
+    j.scenario ? 'свой сценарий: ' + j.scenario.length + ' шагов' : 'программа: ' + (programNames[j.program] || ''),
+  ].filter(Boolean).join(' · ');
+  $('dError').textContent = j.error || '';
+  const pre = $('dLog'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
+  pre.textContent = (tab === 'log' ? d.log : d.console) || '—';
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+  const shots = $('dShots'), key = j.id + ':' + d.screenshots.join(',');
+  if (shots.dataset.key !== key) {
+    shots.dataset.key = key; shots.innerHTML = '';
+    for (const name of d.screenshots) {
+      const href = 'files/' + encodeURIComponent(j.id) + '/' + encodeURIComponent(name);
+      const a = document.createElement('a'); a.href = href; a.target = '_blank';
+      const img = document.createElement('img'); img.src = href; img.loading = 'lazy';
+      a.append(img, name); shots.append(a);
+    }
+    if (!d.screenshots.length) shots.innerHTML = '<span class="muted">—</span>';
+  }
+}
+$('dStop').onclick = async () => {
+  const j = lastDetail && lastDetail.job;
+  if (!confirm(j && j.loop ? 'Остановить цикл? Текущий круг прервётся, новых не будет.' : 'Остановить прогон?')) return;
+  await post('api/runs/' + encodeURIComponent(selected) + '/stop'); refresh();
+};
+$('dRerun').onclick = () => {
+  if (!lastDetail) return;
+  const j = lastDetail.job;
+  $('r-tpl').value = templates.find((t) => t.id === j.templateId) ? j.templateId : '';
+  $('r-saveTpl').hidden = !$('r-tpl').value;
+  fillForm('r', j); $('r-start').click();
+};
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  tab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b)); refreshDetail();
+});
+
+// ---------- шаблоны ----------
+async function loadTemplates() {
+  templates = await api('api/templates');
+  tplOptions($('r-tpl'), $('r-tpl').value);
+  $('r-saveTpl').hidden = !$('r-tpl').value;
+  if (view !== 'templates') return;
+  const box = $('tplList'); box.innerHTML = '';
+  if (!templates.length) box.innerHTML = '<div class="muted">Шаблонов пока нет. Создай выше или в комнате кнопкой «Сохранить как шаблон».</div>';
+  for (const t of templates) {
+    const c = document.createElement('div'); c.className = 'card tpl';
+    const learn = t.learning && t.learning.length
+      ? t.learning.map((l) => `<div>${esc(programNames[l.program] || l.program)}: сессий ${l.sessions} · изучено действий ${l.actions} · экранов ${l.screens}${l.adButtons ? ' · не жмёт rewarded-кнопок: ' + l.adButtons : ''}</div>`).join('')
+      : '<div class="muted">Бот ещё не играл в эту игру</div>';
+    c.innerHTML = `
+      <div class="name">🗂 ${esc(t.name)}</div>
+      <div class="row" style="margin:4px 0"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></div>
+      <div class="muted">${esc(programNames[t.program] || '')} · ${t.sessionMinutes} мин${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}</div>
+      ${t.note ? `<div class="muted" style="margin-top:4px">${esc(t.note)}</div>` : ''}
+      <div class="learn"><b>Обучение бота</b>${learn}</div>
+      <div class="row"><select class="field rsel" style="flex:1"></select><button class="run">▶ Запустить</button></div>
+      <div class="row"><button class="ghost ed">✎ Изменить</button><button class="ghost rs">⟲ Сбросить обучение</button><button class="ghost dl">🗑 Удалить</button></div>`;
+    const sel = c.querySelector('.rsel');
+    for (const r of rooms) sel.append(new Option(r.name + (r.status === 'idle' ? '' : ' — ' + statusText[r.status]), r.id));
+    c.querySelector('.run').onclick = async () => {
+      try { await post('api/rooms/' + sel.value + '/runs', { ...t, templateId: t.id }); go('room', sel.value); } catch (e) { alert(e.message); }
+    };
+    c.querySelector('.ed').onclick = () => { editingTpl = t; $('t-name').value = t.name; $('t-note').value = t.note || ''; fillForm('t', t); $('tEditorTitle').textContent = 'Изменить шаблон «' + t.name + '»'; $('t-cancel').hidden = false; window.scrollTo(0, 0); };
+    c.querySelector('.rs').onclick = async () => { if (confirm('Сбросить обучение бота для «' + t.name + '»? Он начнёт с нуля и снова один раз нажмёт rewarded-кнопки.')) { await post('api/templates/' + t.id + '/reset'); loadTemplates(); } };
+    c.querySelector('.dl').onclick = async () => { if (confirm('Удалить шаблон «' + t.name + '» вместе с обучением?')) { await api('api/templates/' + t.id, { method: 'DELETE' }); loadTemplates(); } };
+    box.append(c);
+  }
+}
+function resetEditor() { editingTpl = null; $('t-name').value = ''; $('t-note').value = ''; fillForm('t', {}); $('tEditorTitle').textContent = 'Новый шаблон игры'; $('t-cancel').hidden = true; $('t-err').textContent = ''; }
+$('t-cancel').onclick = resetEditor;
+$('t-save').onclick = async () => {
+  $('t-err').textContent = '';
+  try {
+    const body = { ...readForm('t'), name: $('t-name').value, note: $('t-note').value };
+    if (editingTpl) await post('api/templates/' + editingTpl.id, body, 'PUT'); else await post('api/templates', body);
+    resetEditor(); loadTemplates();
+  } catch (e) { $('t-err').textContent = e.message; }
+};
+
+// ---------- запуск ----------
+async function refresh() {
+  try {
+    await refreshRooms();
+    if (view === 'room') { await refreshRuns(); await refreshDetail(); }
+  } catch (e) { console.error(e); }
+}
+(async () => {
+  programs = await api('api/programs');
+  programs.forEach((p) => programNames[p.id] = p.name);
+  $('r-form').innerHTML = formHTML('r'); painters.r = setupForm('r');
+  $('t-form').innerHTML = formHTML('t'); painters.t = setupForm('t');
+  await refreshRooms();
+  await loadTemplates();
+  const h = location.hash.slice(1);
+  if (h.startsWith('room/') && rooms.find((r) => r.id === h.slice(5))) go('room', h.slice(5));
+  else go(h === 'templates' ? 'templates' : 'overview');
+  setInterval(refresh, 2000);
+  setInterval(() => { if (view === 'templates') loadTemplates(); }, 15000);
+})();
+</script>
+</body>
+</html>

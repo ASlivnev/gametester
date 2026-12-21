@@ -1,0 +1,517 @@
+package main
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/mxschmitt/playwright-go"
+)
+
+// Бот-исследователь: пробует клики по найденным кнопкам и по сетке, клавиши и свайпы,
+// оценивает по кадрам, что из этого меняет экран и открывает новые экраны, и чаще выбирает
+// полезные действия. Опыт хранится в brains/<игра>.json и копится от сессии к сессии.
+
+const (
+	gridW, gridH   = 12, 8
+	settleTime     = 700 * time.Millisecond // сколько ждать реакции игры после действия
+	reportInterval = time.Minute
+	stuckAfter     = 25 // столько бесполезных действий подряд — «застряли»
+)
+
+// Короткие нажатия. Escape нет: в большинстве игр это пауза.
+var botKeys = []string{"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter"}
+
+// Удержания — для гонок, платформеров и всего, где управление «пока держишь».
+var botHolds = [][]string{
+	{"ArrowUp"}, {"ArrowDown"}, {"ArrowLeft"}, {"ArrowRight"},
+	{"ArrowUp", "ArrowLeft"}, {"ArrowUp", "ArrowRight"},
+	{"KeyW"}, {"KeyW", "KeyA"}, {"KeyW", "KeyD"}, {"Space"},
+}
+
+type botAction struct {
+	ID     string  // ключ для обучения: click:gx:gy, key:Name, hold:A+B, swipe:dir
+	Kind   string  // click, key, hold, swipe
+	FX, FY float64 // точка в долях canvas
+	DX, DY float64 // направление свайпа
+	Key    string
+	Keys   []string // для hold
+	HoldMs int
+	Button bool // найдено как кнопка на экране
+}
+
+type actionStat struct {
+	Tries  int     `json:"tries"`
+	Effect float64 `json:"effect"` // скользящая оценка полезности 0..1
+	Novel  int     `json:"novel"`  // сколько раз открыло новый экран
+}
+
+type brain struct {
+	path     string
+	Game     string                 `json:"game"`
+	Sessions int                    `json:"sessions"`
+	Actions  map[string]*actionStat `json:"actions"`
+	Seen     map[string]bool        `json:"seenScreens"`
+	// Действия, после которых игра запускала rewarded-рекламу (кнопки «подсказка за просмотр» и т.п.).
+	// Бот их больше не нажимает — и в следующих сессиях тоже.
+	AdButtons map[string]int `json:"adButtons"`
+	noEffect  map[string]int // экран|действие → сколько раз ничего не дало (только в этой сессии)
+}
+
+// brainPath — файл опыта для игры и программы. У программ разные цели (Исследователя поощряют
+// за хождение по меню, Игрока — наоборот), поэтому и опыт у них раздельный.
+func brainPath(dir, gameURL, program string) string {
+	u, err := url.Parse(gameURL)
+	key := gameURL
+	if err == nil {
+		key = u.Host + u.Path
+	}
+	sum := sha1.Sum([]byte(key))
+	return filepath.Join(dir, hex.EncodeToString(sum[:6])+"-"+program+".json")
+}
+
+// templateBrainPath — опыт шаблона игры (не зависит от ссылки).
+func templateBrainPath(dir, templateID, program string) string {
+	return filepath.Join(dir, "tpl-"+templateID+"-"+program+".json")
+}
+
+func loadBrain(path, game string) *brain {
+	b := &brain{path: path, Game: game, Actions: map[string]*actionStat{}, Seen: map[string]bool{}}
+	if data, err := os.ReadFile(path); err == nil {
+		json.Unmarshal(data, b)
+	}
+	if b.Actions == nil {
+		b.Actions = map[string]*actionStat{}
+	}
+	if b.Seen == nil {
+		b.Seen = map[string]bool{}
+	}
+	if b.AdButtons == nil {
+		b.AdButtons = map[string]int{}
+	}
+	b.noEffect = map[string]int{}
+	return b
+}
+
+func (b *brain) save() error {
+	if len(b.Seen) > 20000 { // память об экранах ограничена
+		b.Seen = map[string]bool{}
+	}
+	data, err := json.MarshalIndent(b, "", " ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(b.path, data)
+}
+
+func (b *brain) stat(id string) *actionStat {
+	s := b.Actions[id]
+	if s == nil {
+		s = &actionStat{Effect: 0.6}
+		b.Actions[id] = s
+	}
+	return s
+}
+
+// atEdge — точка у края экрана игры: там обычно меню, пауза, настройки, подсказки, а не игровое поле.
+func (a botAction) atEdge() bool {
+	if a.Kind != "click" && a.Kind != "swipe" {
+		return false
+	}
+	return a.FX < 0.16 || a.FX > 0.85 || a.FY < 0.15 || a.FY > 0.9
+}
+
+func (b *brain) choose(cands []botAction, state string, eps float64, prog Program, rng *rand.Rand) botAction {
+	// Кнопки, запускающие rewarded-рекламу, не выбираются вообще — даже случайно.
+	allowed := cands[:0:0]
+	for _, a := range cands {
+		if b.AdButtons[a.ID] == 0 {
+			allowed = append(allowed, a)
+		}
+	}
+	if len(allowed) == 0 {
+		allowed = cands
+	}
+	cands = allowed
+	if rng.Float64() < eps {
+		// Случайное — но не то, что уже не раз доказало вред (у Игрока: увод в меню).
+		var safe []botAction
+		for _, a := range cands {
+			if s := b.Actions[a.ID]; s == nil || s.Tries < 2 || s.Effect >= 0 {
+				safe = append(safe, a)
+			}
+		}
+		if len(safe) > 0 {
+			return safe[rng.Intn(len(safe))]
+		}
+		return cands[rng.Intn(len(cands))]
+	}
+	total := 0
+	for _, s := range b.Actions {
+		total += s.Tries
+	}
+	best, bestScore := cands[0], math.Inf(-1)
+	for _, a := range cands {
+		s := b.Actions[a.ID]
+		if s == nil {
+			s = &actionStat{Effect: 0.6} // оптимизм к неопробованному — чтобы бот его попробовал
+		}
+		score := s.Effect + 0.25*math.Sqrt(math.Log(float64(total)+2)/float64(s.Tries+1))
+		if a.Button {
+			score += 0.15
+		}
+		if a.atEdge() {
+			score -= prog.EdgePenalty
+		}
+		score -= 0.4 * math.Min(2, float64(b.noEffect[state+"|"+a.ID]))
+		score += 0.05 * rng.Float64()
+		if score > bestScore {
+			best, bestScore = a, score
+		}
+	}
+	return best
+}
+
+// learn обновляет оценку действия. change — доля изменившегося экрана сверх фонового шума.
+//
+// Локальное изменение (поставил фигуру, сдвинул персонажа, открыл плитку) — это игра, оно ценится
+// выше всего. Смена почти всего экрана — переход в меню/другой экран: полезно для исследования,
+// но если ценить его так же, бот будет бесконечно бегать по меню вместо игры.
+func (b *brain) learn(a botAction, state string, change float64, novel bool, prog Program) {
+	s := b.stat(a.ID)
+	s.Tries++
+	var reward float64
+	switch {
+	case change < 0.005:
+		reward = 0
+	case change < 0.35:
+		reward = 0.6 + 0.4*math.Min(1, change/0.05)
+	case a.Kind == "key" || a.Kind == "hold":
+		reward = 0.8 // клавиши меню почти не листают: смена всего кадра — это движение в 3D-игре
+	default:
+		reward = prog.TransitionReward
+	}
+	if novel {
+		s.Novel++
+		reward = math.Min(1, reward+prog.NoveltyBonus)
+	}
+	alpha := math.Max(0.1, 1/float64(s.Tries))
+	s.Effect = s.Effect*(1-alpha) + reward*alpha
+	if change < 0.005 {
+		if len(b.noEffect) > 5000 {
+			b.noEffect = map[string]int{}
+		}
+		b.noEffect[state+"|"+a.ID]++
+	}
+}
+
+func (b *brain) top(n int) string {
+	type kv struct {
+		id string
+		s  *actionStat
+	}
+	var list []kv
+	for id, s := range b.Actions {
+		if s.Tries >= 3 {
+			list = append(list, kv{id, s})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].s.Effect > list[j].s.Effect })
+	var parts []string
+	for _, e := range list[:min(n, len(list))] {
+		parts = append(parts, fmt.Sprintf("%s %.2f", e.id, e.s.Effect))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func cellID(fx, fy float64) string {
+	gx := min(gridW-1, int(fx*gridW))
+	gy := min(gridH-1, int(fy*gridH))
+	return fmt.Sprintf("click:%d:%d", gx, gy)
+}
+
+func candidates(s *shot, rng *rand.Rand) []botAction {
+	w, h := s.size()
+	var out []botAction
+	for _, r := range s.buttons() {
+		fx := float64(r.Min.X+r.Max.X) / 2 / float64(w)
+		fy := float64(r.Min.Y+r.Max.Y) / 2 / float64(h)
+		out = append(out, botAction{ID: cellID(fx, fy), Kind: "click", FX: fx, FY: fy, Button: true})
+	}
+	for range 10 {
+		fx := (float64(rng.Intn(gridW)) + 0.3 + 0.4*rng.Float64()) / gridW
+		fy := (float64(rng.Intn(gridH)) + 0.3 + 0.4*rng.Float64()) / gridH
+		out = append(out, botAction{ID: cellID(fx, fy), Kind: "click", FX: fx, FY: fy})
+	}
+	for _, k := range botKeys {
+		out = append(out, botAction{ID: "key:" + k, Kind: "key", Key: k})
+	}
+	for _, keys := range botHolds {
+		out = append(out, botAction{ID: "hold:" + strings.Join(keys, "+"), Kind: "hold", Keys: keys, HoldMs: 600 + rng.Intn(1400)})
+	}
+	for _, d := range []struct {
+		name   string
+		dx, dy float64
+	}{{"left", -1, 0}, {"right", 1, 0}, {"up", 0, -1}, {"down", 0, 1}} {
+		out = append(out, botAction{ID: "swipe:" + d.name, Kind: "swipe",
+			FX: 0.35 + 0.3*rng.Float64(), FY: 0.35 + 0.3*rng.Float64(), DX: d.dx * 0.25, DY: d.dy * 0.25})
+	}
+	return out
+}
+
+// grab снимает кадр области игры. Если игра уехала за край окна — возвращает её на место.
+func (r *runner) grab() (*shot, *playwright.Rect, error) {
+	box, err := r.canvasBox()
+	if err != nil {
+		return nil, nil, err
+	}
+	if box.Y < -1 || box.X < -1 || box.Y+box.Height > float64(r.viewH)+1 {
+		r.lg.Print("[бот] игра не целиком на экране — возвращаю её в окно")
+		r.focusGame()
+		if box, err = r.canvasBox(); err != nil {
+			return nil, nil, err
+		}
+		if box.Y < -1 || box.Y+box.Height > float64(r.viewH)+1 {
+			return nil, nil, fmt.Errorf("игра не помещается в окно")
+		}
+	}
+	if r.cast != nil {
+		if s, err := r.frameShot(box); err == nil {
+			return s, box, nil
+		}
+	}
+	img, err := r.page.Screenshot(playwright.PageScreenshotOptions{
+		Clip:    box,
+		Type:    playwright.ScreenshotTypeJpeg,
+		Quality: playwright.Int(70),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := decodeShot(img)
+	return s, box, err
+}
+
+func (r *runner) perform(a botAction, box *playwright.Rect) error {
+	r.input.Lock()
+	defer r.input.Unlock()
+	mouse := r.page.Mouse()
+	x, y := box.X+box.Width*a.FX, box.Y+box.Height*a.FY
+	switch a.Kind {
+	case "key":
+		if !r.gameHasFocus() { // иначе клавиши получит страница портала, а не игра
+			r.focusGame()
+		}
+		return r.page.Keyboard().Press(a.Key, playwright.KeyboardPressOptions{Delay: playwright.Float(120)})
+	case "hold":
+		if !r.gameHasFocus() {
+			r.focusGame()
+		}
+		kb := r.page.Keyboard()
+		for _, k := range a.Keys {
+			kb.Down(k)
+		}
+		r.page.WaitForTimeout(float64(a.HoldMs))
+		for i := len(a.Keys) - 1; i >= 0; i-- {
+			kb.Up(a.Keys[i])
+		}
+		return nil
+	case "click":
+		if !r.pointClear(x, y) {
+			return errBlocked
+		}
+		mouse.Move(x, y)
+		mouse.Down()
+		r.page.WaitForTimeout(80)
+		return mouse.Up()
+	case "swipe":
+		x2, y2 := x+box.Width*a.DX, y+box.Height*a.DY
+		if !r.pointClear(x, y) || !r.pointClear(x2, y2) {
+			return errBlocked
+		}
+		mouse.Move(x, y)
+		mouse.Down()
+		mouse.Move(x2, y2, playwright.MouseMoveOptions{Steps: playwright.Int(8)})
+		return mouse.Up()
+	}
+	return fmt.Errorf("неизвестное действие бота %q", a.Kind)
+}
+
+var errBlocked = fmt.Errorf("точка перекрыта")
+
+// autoplay — бот играет сам до момента until.
+func (r *runner) autoplay(until time.Time) error {
+	b := loadBrain(r.brainPath, r.url)
+	b.Sessions++
+	defer func() {
+		if err := b.save(); err != nil {
+			r.lg.Printf("[бот] не удалось сохранить опыт: %v", err)
+		}
+	}()
+	r.lg.Printf("[бот] начинаю играть до %s; опыт: %d сессий, %d действий изучено, %d экранов знакомо",
+		until.Format("15:04:05"), b.Sessions-1, len(b.Actions), len(b.Seen))
+
+	prog := r.prog
+	r.lg.Printf("[бот] программа: %s", prog.Name)
+	if len(b.AdButtons) > 0 {
+		r.lg.Printf("[бот] не нажимаю %d действий, которые раньше запускали rewarded-рекламу", len(b.AdButtons))
+	}
+	r.focusGame()
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	noise := 0.0
+	var actions, effective, novelScreens, streak, boostLeft, grabErrors, blocked, adTests int
+	lastReport, lastSave, lastStuckShot, lastAdTest := time.Now(), time.Now(), time.Time{}, time.Now()
+	start := time.Now()
+
+	// Недавние действия — чтобы понять, какое из них запустило rewarded-рекламу.
+	type done struct {
+		a  botAction
+		at time.Time
+	}
+	var recent []done
+	seenRewarded := r.ads.lastRewarded()
+	checkRewarded := func() {
+		t := r.ads.lastRewarded()
+		if !t.After(seenRewarded) {
+			return
+		}
+		seenRewarded = t
+		for i := len(recent) - 1; i >= 0; i-- { // последнее действие, начатое до запуска рекламы
+			d := recent[i]
+			if d.at.Before(t.Add(200*time.Millisecond)) && t.Sub(d.at) < 3*time.Second {
+				b.AdButtons[d.a.ID]++
+				b.stat(d.a.ID).Effect = 0
+				r.lg.Printf("[бот] действие %s запустило rewarded-рекламу — больше его не нажимаю", d.a.ID)
+				r.screenshot("rewarded-button")
+				break
+			}
+		}
+		recent = recent[:0]
+	}
+
+	for time.Now().Before(until) && r.alive() {
+		checkRewarded()
+		if r.ads.active() {
+			r.ads.waitClear(adStuckAfter + 30*time.Second)
+			continue
+		}
+		if prog.AdTestEvery > 0 && time.Since(lastAdTest) >= prog.AdTestEvery {
+			lastAdTest = time.Now()
+			kind := "interstitial"
+			if adTests%2 == 1 {
+				kind = "rewarded"
+			}
+			adTests++
+			r.lg.Printf("[проверка рекламы] вызываю %s через Playgama Bridge", kind)
+			if err := r.showAd(kind); err != nil {
+				r.lg.Printf("[проверка рекламы] не получилось: %v", err)
+			}
+			recent = recent[:0] // эту рекламу вызвали мы, а не кнопка в игре
+			seenRewarded = time.Now().Add(3 * time.Second)
+			r.page.WaitForTimeout(3000)
+			continue
+		}
+		cur, box, err := r.grab()
+		if err != nil {
+			if grabErrors++; grabErrors > 20 {
+				return fmt.Errorf("бот не может снять кадр игры: %w", err)
+			}
+			r.page.WaitForTimeout(1000)
+			continue
+		}
+		grabErrors = 0
+
+		// Время от времени меряем фоновый шум (анимации без участия бота).
+		if actions%10 == 0 {
+			r.page.WaitForTimeout(float64(settleTime.Milliseconds()))
+			if idle, _, err := r.grab(); err == nil {
+				d := diffRatio(cur, idle)
+				if actions == 0 {
+					noise = d
+				} else {
+					noise = 0.7*noise + 0.3*d
+				}
+				cur.Close()
+				cur = idle
+			}
+		}
+
+		state := cur.hash()
+		if !b.Seen[state] {
+			b.Seen[state] = true
+		}
+		eps := prog.Epsilon
+		if boostLeft > 0 { // застряли — больше случайного (Игроку — умеренно, чтобы не уходил в меню)
+			eps, boostLeft = math.Min(0.6, prog.Epsilon*5), boostLeft-1
+		}
+		a := b.choose(candidates(cur, rng), state, eps, prog, rng)
+		recent = append(recent, done{a, time.Now()})
+		if len(recent) > 8 {
+			recent = recent[1:]
+		}
+		if err := r.perform(a, box); err != nil {
+			cur.Close()
+			if err == errBlocked { // что-то поверх игры — пусть страж рекламы разберётся
+				blocked++
+				r.focusGame()
+				r.page.WaitForTimeout(1000)
+				continue
+			}
+			return err
+		}
+		actions++
+		r.page.WaitForTimeout(float64(settleTime.Milliseconds()))
+
+		after, _, err := r.grab()
+		if err != nil {
+			cur.Close()
+			continue
+		}
+		change := math.Max(0, diffRatio(cur, after)-noise*1.2)
+		afterState := after.hash()
+		novel := !b.Seen[afterState]
+		if novel {
+			b.Seen[afterState] = true
+			novelScreens++
+		}
+		b.learn(a, state, change, novel, prog)
+		cur.Close()
+		after.Close()
+
+		if change >= 0.005 || novel {
+			effective++
+			streak = 0
+		} else if streak++; streak >= stuckAfter {
+			streak, boostLeft = 0, 15
+			r.lg.Printf("[бот] %d действий подряд ничего не меняют — пробую больше случайного", stuckAfter)
+			if time.Since(lastStuckShot) > 5*time.Minute {
+				lastStuckShot = time.Now()
+				r.screenshot("bot-stuck")
+			}
+		}
+
+		if time.Since(lastReport) >= reportInterval {
+			lastReport = time.Now()
+			r.lg.Printf("[бот %s] действий %d (полезных %d%%), новых экранов %d, кликов в перекрытую точку %d, фон %.1f%%; лучшие: %s",
+				fmtDuration(time.Since(start)), actions, 100*effective/max(actions, 1), novelScreens, blocked, noise*100, b.top(4))
+		}
+		if time.Since(lastSave) >= 5*time.Minute {
+			lastSave = time.Now()
+			b.save()
+		}
+	}
+	checkRewarded()
+	r.botActions += actions
+	r.lg.Printf("[бот] закончил: действий %d (полезных %d%%), новых экранов %d; лучшие: %s; не нажимаю (rewarded): %d",
+		actions, 100*effective/max(actions, 1), novelScreens, b.top(6), len(b.AdButtons))
+	return nil
+}

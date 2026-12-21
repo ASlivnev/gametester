@@ -1,0 +1,17 @@
+[Unit]
+Description=Game test: web UI with rooms (127.0.0.1:8090, nginx /gametest/)
+After=network.target
+
+[Service]
+User=gametest
+WorkingDirectory=/opt/gametest
+Environment=HOME=/opt/gametest/home
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+Environment=PLAYWRIGHT_DRIVER_PATH=/opt/ms-playwright-go/1.64.1
+ExecStart=/opt/gametest/gametest -serve 127.0.0.1:8090 -out /opt/gametest/runs -data /opt/gametest/data -brains /opt/gametest/brains -parallel 2
+Restart=always
+RestartSec=3
+MemoryMax=2560M
+
+[Install]
+WantedBy=multi-user.target
