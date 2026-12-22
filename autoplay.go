@@ -239,7 +239,30 @@ func cellID(fx, fy float64) string {
 	return fmt.Sprintf("click:%d:%d", gx, gy)
 }
 
-func candidates(s *shot, rng *rand.Rand) []botAction {
+// keyCandidates — действия из клавиш шаблона: нажатия, удержания и связки по две (направление + удар).
+func keyCandidates(keys []string, rng *rand.Rand) []botAction {
+	var out []botAction
+	for _, k := range keys {
+		out = append(out,
+			botAction{ID: "key:" + k, Kind: "key", Key: k},
+			botAction{ID: "hold:" + k, Kind: "hold", Keys: []string{k}, HoldMs: 300 + rng.Intn(900)})
+	}
+	for i := 0; i < 6 && len(keys) > 1; i++ {
+		a, b := keys[rng.Intn(len(keys))], keys[rng.Intn(len(keys))]
+		if a != b {
+			out = append(out, botAction{ID: "hold:" + a + "+" + b, Kind: "hold", Keys: []string{a, b}, HoldMs: 250 + rng.Intn(600)})
+		}
+	}
+	return out
+}
+
+func candidates(s *shot, rng *rand.Rand, keys []string, keysOnly bool) []botAction {
+	if keysOnly { // программа «Клавиатура»: только клавиши (из шаблона или стандартные)
+		if len(keys) == 0 {
+			keys = append([]string{"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Enter"}, "KeyZ", "KeyX", "KeyC")
+		}
+		return keyCandidates(keys, rng)
+	}
 	w, h := s.size()
 	var out []botAction
 	for _, r := range s.buttons() {
@@ -252,12 +275,17 @@ func candidates(s *shot, rng *rand.Rand) []botAction {
 		fy := (float64(rng.Intn(gridH)) + 0.3 + 0.4*rng.Float64()) / gridH
 		out = append(out, botAction{ID: cellID(fx, fy), Kind: "click", FX: fx, FY: fy})
 	}
-	for _, k := range botKeys {
-		out = append(out, botAction{ID: "key:" + k, Kind: "key", Key: k})
+	if len(keys) > 0 { // у игры свои клавиши — вместо стандартного набора
+		out = append(out, keyCandidates(keys, rng)...)
+	} else {
+		for _, k := range botKeys {
+			out = append(out, botAction{ID: "key:" + k, Kind: "key", Key: k})
+		}
+		for _, keys := range botHolds {
+			out = append(out, botAction{ID: "hold:" + strings.Join(keys, "+"), Kind: "hold", Keys: keys, HoldMs: 600 + rng.Intn(1400)})
+		}
 	}
-	for _, keys := range botHolds {
-		out = append(out, botAction{ID: "hold:" + strings.Join(keys, "+"), Kind: "hold", Keys: keys, HoldMs: 600 + rng.Intn(1400)})
-	}
+
 	for _, d := range []struct {
 		name   string
 		dx, dy float64
@@ -453,7 +481,7 @@ func (r *runner) autoplay(until time.Time) error {
 		if boostLeft > 0 { // застряли — больше случайного (Игроку — умеренно, чтобы не уходил в меню)
 			eps, boostLeft = math.Min(0.6, prog.Epsilon*5), boostLeft-1
 		}
-		a := b.choose(candidates(cur, rng), state, eps, prog, rng)
+		a := b.choose(candidates(cur, rng, r.keys, prog.KeysOnly), state, eps, prog, rng)
 		recent = append(recent, done{a, time.Now()})
 		if len(recent) > 8 {
 			recent = recent[1:]
@@ -490,7 +518,17 @@ func (r *runner) autoplay(until time.Time) error {
 		if change >= 0.005 || novel {
 			effective++
 			streak = 0
-		} else if streak++; streak >= stuckAfter {
+		} else if streak++; streak == 8 || streak >= stuckAfter {
+			// Возможно, игра ждёт HTML-кнопку («Продолжить» после проигрыша) — пробуем её.
+			// Кнопки, после которых запускалась rewarded-реклама, не нажимаем.
+			at := time.Now()
+			if text := r.tryContinue(func(t string) bool { return b.AdButtons["text:"+t] > 0 }); text != "" {
+				recent = append(recent, done{botAction{ID: "text:" + text, Kind: "text"}, at})
+				streak = 0
+				r.page.WaitForTimeout(1500)
+			}
+		}
+		if streak >= stuckAfter {
 			streak, boostLeft = 0, 15
 			r.lg.Printf("[бот] %d действий подряд ничего не меняют — пробую больше случайного", stuckAfter)
 			if time.Since(lastStuckShot) > 5*time.Minute {

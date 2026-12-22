@@ -37,6 +37,8 @@ type Job struct {
 	TemplateName  string     `json:"templateName,omitempty"`
 	URL           string     `json:"url"`
 	Scenario      []Step     `json:"scenario,omitempty"` // пусто — работает программа
+	Setup         []Step     `json:"setup,omitempty"`    // подготовка до ожидания игры
+	Keys          string     `json:"keys,omitempty"`     // клавиши игры, «W A S D Space»
 	Headless      bool       `json:"headless"`
 	Program       string     `json:"program"`
 	SessionMin    int        `json:"sessionMinutes"`
@@ -609,6 +611,8 @@ func (s *server) runJob(room *Room, j *Job) {
 	}
 	cfg.TemplateID = j.TemplateID
 	cfg.Live = room.live
+	cfg.Setup = j.Setup
+	cfg.Keys = normalizeKeys(j.Keys)
 
 	var res Result
 	if !j.Headless {
@@ -697,6 +701,8 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		URL        string          `json:"url"`
 		Scenario   json.RawMessage `json:"scenario"`
+		Setup      json.RawMessage `json:"setup"`
+		Keys       string          `json:"keys"`
 		Headless   bool            `json:"headless"`
 		Program    string          `json:"program"`
 		Session    *int            `json:"sessionMinutes"` // по умолчанию 60
@@ -715,10 +721,16 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "нужна ссылка вида https://...")
 		return
 	}
-	var steps []Step
+	var steps, setup []Step
 	if raw := strings.TrimSpace(string(req.Scenario)); raw != "" && raw != "null" {
 		if err := json.Unmarshal(req.Scenario, &steps); err != nil {
 			httpError(w, http.StatusBadRequest, "сценарий: %v", err)
+			return
+		}
+	}
+	if raw := strings.TrimSpace(string(req.Setup)); raw != "" && raw != "null" {
+		if err := json.Unmarshal(req.Setup, &setup); err != nil {
+			httpError(w, http.StatusBadRequest, "подготовка: %v", err)
 			return
 		}
 	}
@@ -748,7 +760,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j, err := s.enqueue(room, &Job{
-		URL: u.String(), Scenario: steps, Headless: req.Headless, Program: programByID(req.Program).ID,
+		URL: u.String(), Scenario: steps, Setup: setup, Keys: strings.TrimSpace(req.Keys), Headless: req.Headless, Program: programByID(req.Program).ID,
 		SessionMin: sessionMin, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
 		TemplateID: req.TemplateID, TemplateName: tplName,
 	})

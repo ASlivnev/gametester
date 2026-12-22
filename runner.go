@@ -36,6 +36,31 @@ type Config struct {
 	Display     string        // X-экран для браузера (":101"); пусто — из окружения
 	Live        *liveFrame    // сюда пишется последний кадр игры (миниатюры комнат)
 	TemplateID  string        // шаблон игры: опыт бота берётся из шаблона, а не по ссылке
+	Setup       []Step        // подготовка: до ожидания игры (меню на HTML, выбор управления, «Начать»)
+	Keys        []string      // клавиши игры (имена Playwright); пусто — стандартный набор бота
+}
+
+// normalizeKeys превращает «W A S D Space ArrowUp 1» в имена клавиш Playwright: KeyW … Space ArrowUp Digit1.
+func normalizeKeys(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, k := range strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' || r == ',' || r == ';' || r == '\n' }) {
+		switch {
+		case len(k) == 1 && k[0] >= 'a' && k[0] <= 'z', len(k) == 1 && k[0] >= 'A' && k[0] <= 'Z':
+			k = "Key" + strings.ToUpper(k)
+		case len(k) == 1 && k[0] >= '0' && k[0] <= '9':
+			k = "Digit" + k
+		case strings.EqualFold(k, "space"), k == "пробел":
+			k = "Space"
+		case strings.EqualFold(k, "enter"):
+			k = "Enter"
+		}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // adHostsRe — рекламные сети и аукционы. Только нижний регистр и синтаксис, общий для Go и JS:
@@ -58,19 +83,20 @@ type Result struct {
 
 // Step — один шаг сценария. Координаты x/y — доли от размера canvas (0..1).
 type Step struct {
-	Action    string  `json:"action"` // wait, click, move, drag, key, type, screenshot, clickImage, waitImage, autoplay
+	Action    string  `json:"action"` // wait, click, move, drag, key, type, screenshot, clickImage, waitImage, clickText, waitText, showAd, autoplay
 	X         float64 `json:"x,omitempty"`
 	Y         float64 `json:"y,omitempty"`
 	ToX       float64 `json:"toX,omitempty"`
 	ToY       float64 `json:"toY,omitempty"`
 	Key       string  `json:"key,omitempty"`  // имя клавиши Playwright: Space, ArrowLeft, KeyW...
-	Text      string  `json:"text,omitempty"` // для type
+	Text      string  `json:"text,omitempty"` // для type; для clickText/waitText — текст на экране
 	HoldMs    int     `json:"holdMs,omitempty"`
 	Ms        int     `json:"ms,omitempty"`        // для wait; для autoplay — сколько играть (0 — до конца сессии)
 	Name      string  `json:"name,omitempty"`      // имя скриншота
 	Template  string  `json:"template,omitempty"`  // картинка-образец для clickImage/waitImage
 	Threshold float64 `json:"threshold,omitempty"` // порог совпадения, по умолчанию 0.8
 	TimeoutMs int     `json:"timeoutMs,omitempty"`
+	Optional  bool    `json:"optional,omitempty"` // не получилось — не провал, идём дальше
 }
 
 func (s Step) String() string {
@@ -202,7 +228,7 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		bp = templateBrainPath(cfg.BrainDir, cfg.TemplateID, cfg.Program.ID)
 	}
 	r := &runner{page: page, dir: cfg.Dir, lg: lg, url: cfg.URL, brainPath: bp, viewW: cfg.Width, viewH: cfg.Height, prog: cfg.Program, live: cfg.Live}
-	if err := page.AddInitScript(playwright.Script{Content: playwright.String(noScrollKeysScript + "\n" + gameReadyHookScript)}); err != nil {
+	if err := page.AddInitScript(playwright.Script{Content: playwright.String(noScrollKeysScript + "\n" + gameReadyHookScript + "\n" + yandexAdScript + "\n" + yandexAdStateScript)}); err != nil {
 		lg.Printf("не удалось подключить служебные скрипты: %v", err)
 	}
 	var adsBlocked atomic.Int32
@@ -247,6 +273,22 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		return
 	}
 	go r.ads.loop(done) // cookies и реклама могут появиться ещё до загрузки игры
+	r.keys = cfg.Keys
+	// Подготовка: меню на HTML до появления canvas (выбор управления, «Начать игру»).
+	for i, s := range cfg.Setup {
+		if !r.alive() {
+			return
+		}
+		lg.Printf("подготовка %d: %s", i+1, s)
+		if err := r.do(s); err != nil {
+			if s.Optional {
+				lg.Printf("  необязательный шаг не вышел: %v", err)
+				continue
+			}
+			res.Err = fmt.Errorf("подготовка, шаг %d (%s): %w", i+1, s.Action, err)
+			return
+		}
+	}
 	if err := r.waitForUnity(cfg.LoadTimeout); err != nil {
 		res.Err = fmt.Errorf("загрузка: %w", err)
 		return
@@ -304,6 +346,10 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 				lg.Printf("шаг %d: %s", i+1, s)
 			}
 			if err := r.do(s); err != nil {
+				if s.Optional {
+					lg.Printf("  необязательный шаг не вышел: %v", err)
+					continue
+				}
 				res.Err = fmt.Errorf("шаг %d (%s) на %s сессии: %w", i+1, s.Action, elapsed(), err)
 				return
 			}
@@ -430,6 +476,7 @@ type runner struct {
 	prog         Program
 	lastMonitor  atomic.Int64 // время последнего замера монитора, UnixNano
 	live         *liveFrame   // кадры для миниатюры комнаты (может быть nil)
+	keys         []string     // клавиши игры из шаблона
 }
 
 const canvasSelector = "#unity-canvas, canvas"
@@ -506,9 +553,15 @@ func (r *runner) pointClear(x, y float64) bool {
 func (r *runner) waitForUnity(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var f playwright.Frame
-	for f = r.gameFrame(); f == nil; f = r.gameFrame() {
+	for i := 0; ; i++ {
+		if f = r.gameFrame(); f != nil {
+			break
+		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("canvas игры не появился за %s", timeout)
+		}
+		if i%5 == 4 { // игра может ждать HTML-кнопку старта («Начать игру») — жмём её
+			r.tryContinue(func(string) bool { return false })
 		}
 		r.page.WaitForTimeout(1000)
 	}
@@ -598,6 +651,8 @@ func (r *runner) do(s Step) error {
 		}
 	case "showAd": // вызвать рекламу через Playgama Bridge: key "rewarded" или по умолчанию interstitial
 		return r.showAd(s.Key)
+	case "clickText", "waitText":
+		return r.clickText(s)
 	case "autoplay":
 		until := r.sessionEnd
 		if s.Ms > 0 {
@@ -608,6 +663,87 @@ func (r *runner) do(s Step) error {
 		return fmt.Errorf("неизвестное действие %q", s.Action)
 	}
 	return nil
+}
+
+// clickText ищет видимый текст на странице и во всех фреймах (кроме рекламы) и нажимает на него —
+// для меню на HTML: «WASD + UIO / JKL», «Начать игру». waitText только ждёт появления.
+// Пока на экране реклама — ждёт, пока её закроют.
+func (r *runner) clickText(s Step) error {
+	timeout := time.Duration(s.TimeoutMs) * time.Millisecond
+	if timeout == 0 {
+		timeout = 30 * time.Second
+	}
+	// Без учёта регистра и пробелов: в HTML часто «Начать игру», а заглавными его делает CSS.
+	words := strings.Fields(s.Text)
+	for i, w := range words {
+		words[i] = strings.ReplaceAll(regexp.QuoteMeta(w), "/", `\/`)
+	}
+	sel := fmt.Sprintf(`text=/^\s*%s\s*$/i >> visible=true`, strings.Join(words, `\s+`))
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !r.alive() {
+			return fmt.Errorf("остановлено")
+		}
+		if r.ads.active() {
+			r.ads.waitClear(adStuckAfter + 30*time.Second)
+			continue
+		}
+		for _, f := range r.page.Frames() {
+			if f.IsDetached() || strings.HasPrefix(f.Name(), "google_ads_iframe") {
+				continue
+			}
+			loc := f.Locator(sel).First()
+			if n, err := loc.Count(); err != nil || n == 0 {
+				continue
+			}
+			if s.Action == "waitText" {
+				r.lg.Printf("  текст «%s» на экране", s.Text)
+				return nil
+			}
+			r.input.Lock()
+			err := loc.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(3000)})
+			r.input.Unlock()
+			if err == nil {
+				r.lg.Printf("  нажал «%s»", s.Text)
+				return nil
+			}
+		}
+		r.page.WaitForTimeout(1000)
+	}
+	return fmt.Errorf("текст «%s» не найден за %s", s.Text, timeout)
+}
+
+// continueRe — HTML-кнопки, которыми игра продолжается после проигрыша/паузы/меню.
+// Нажимаются, когда бот застрял (программа «Клавиатура» иначе мышью не кликает).
+const continueRe = `/^\s*(продолжить|играть снова|играть ещё|играть еще|ещё раз|еще раз|начать игру|начать заново|заново|в бой|continue|play again|restart|retry|try again|start|ok)\s*$/i`
+
+// tryContinue нажимает первую видимую кнопку «продолжить» в игре. Возвращает её текст или "".
+func (r *runner) tryContinue(skip func(text string) bool) string {
+	if r.ads.active() {
+		return ""
+	}
+	for _, f := range r.page.Frames() {
+		if f.IsDetached() || strings.HasPrefix(f.Name(), "google_ads_iframe") || f == r.page.MainFrame() {
+			continue // на странице портала свои «Продолжить» (подписки, логин) — не трогаем
+		}
+		loc := f.Locator("text=" + continueRe + " >> visible=true").First()
+		if n, err := loc.Count(); err != nil || n == 0 {
+			continue
+		}
+		text, _ := loc.InnerText(playwright.LocatorInnerTextOptions{Timeout: playwright.Float(1000)})
+		text = strings.TrimSpace(text)
+		if skip(text) {
+			continue
+		}
+		r.input.Lock()
+		err := loc.Click(playwright.LocatorClickOptions{Timeout: playwright.Float(2000)})
+		r.input.Unlock()
+		if err == nil {
+			r.lg.Printf("[бот] нажал «%s»", text)
+			return text
+		}
+	}
+	return ""
 }
 
 // showAd вызывает рекламу через Playgama Bridge: kind "rewarded" или interstitial.

@@ -210,6 +210,12 @@ function formHTML(p) {
     <div class="programs" id="${p}-programs">${programs.map((g, i) => `
       <label class="program"><input type="radio" name="${p}-prog" value="${g.id}" ${i ? '' : 'checked'}><b>${esc(g.name)}</b><span>${esc(g.description)}</span></label>`).join('')}
     </div>
+    <div class="muted" style="margin:10px 0 4px">Клавиши игры (для «Клавиатуры»; пусто — стандартные)</div>
+    <input type="text" id="${p}-keys" placeholder="например: W A S D U I O J K L Space">
+    <details>
+      <summary>Подготовка до игры (JSON) — меню, выбор управления, «Начать»</summary>
+      <textarea id="${p}-setup" spellcheck="false" style="min-height:90px" placeholder='[{"action": "clickText", "text": "WASD + UIO / JKL", "timeoutMs": 120000}, {"action": "key", "key": "Space"}]'></textarea>
+    </details>
     <label>Игровая сессия <input type="number" id="${p}-session" value="60" min="1" max="480" style="width:70px"> мин</label>
     <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
     <label><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
@@ -242,8 +248,12 @@ function readForm(p) {
   let scenario = null;
   const raw = $(p + '-scenario').value.trim();
   if (raw) { try { scenario = JSON.parse(raw); } catch (e) { throw new Error('Сценарий — не валидный JSON: ' + e.message); } }
+  let setup = null;
+  const rawSetup = $(p + '-setup').value.trim();
+  if (rawSetup) { try { setup = JSON.parse(rawSetup); } catch (e) { throw new Error('Подготовка — не валидный JSON: ' + e.message); } }
   const prog = document.querySelector(`input[name=${p}-prog]:checked`);
   return {
+    keys: $(p + '-keys').value.trim(), setup,
     url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: parseInt($(p + '-session').value, 10),
     noAds: $(p + '-noAds').checked, warp: $(p + '-warp').checked, loop: $(p + '-loop').checked,
     headless: $(p + '-headless').checked, repeat: $(p + '-repeat').checked, scenario,
@@ -256,6 +266,8 @@ function fillForm(p, t) {
   for (const k of ['noAds', 'warp', 'loop', 'headless']) $(p + '-' + k).checked = !!t[k];
   $(p + '-repeat').checked = t.repeat !== false;
   $(p + '-scenario').value = t.scenario ? JSON.stringify(t.scenario, null, 2) : '';
+  $(p + '-keys').value = t.keys || '';
+  $(p + '-setup').value = t.setup ? JSON.stringify(t.setup, null, 2) : '';
   painters[p]();
 }
 
@@ -479,7 +491,7 @@ async function loadTemplates() {
     c.innerHTML = `
       <div class="name">🗂 ${esc(t.name)}</div>
       <div class="row" style="margin:4px 0"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></div>
-      <div class="muted">${esc(programNames[t.program] || '')} · ${t.sessionMinutes} мин${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}</div>
+      <div class="muted">${esc(programNames[t.program] || '')} · ${t.sessionMinutes} мин${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}${t.setup ? ' · подготовка: ' + t.setup.length + ' шагов' : ''}${t.keys ? ' · клавиши: ' + esc(t.keys) : ''}</div>
       ${t.note ? `<div class="muted" style="margin-top:4px">${esc(t.note)}</div>` : ''}
       <div class="learn"><b>Обучение бота</b>${learn}</div>
       <div class="row"><select class="field rsel" style="flex:1"></select><button class="run">▶ Запустить</button></div>

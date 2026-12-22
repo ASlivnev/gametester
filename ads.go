@@ -31,8 +31,28 @@ const adClickPause = 4 * time.Second
 var consentSelectors = []string{
 	`button.fc-cta-consent`,
 	`#onetrust-accept-btn-handler`,
-	`role=button[name=/^(Consent|Accept all|Accept|I agree|Agree|Согласен|Принять|Принять все)$/i]`,
+	`role=button[name=/^(Consent|Accept all|Accept|I agree|Agree|Allow all|Согласен|Принять|Принять все|Разрешить все)$/i]`,
 }
+
+// Закрытие рекламных окон самого портала (промо Яндекс Игр и т.п.) — только на верхней странице и только
+// когда SDK портала сообщил, что реклама открыта, а кнопки рекламы Google нет.
+var portalAdCloseSelectors = []string{
+	`button[aria-label="Закрыть"]`,
+	`[role="button"][aria-label="Закрыть"]`,
+	`button[aria-label="Close"]`,
+}
+
+// Кнопки запуска игры на страницах порталов (только верхняя страница): карточка Яндекс Игр «Играть».
+var portalPlaySelectors = []string{
+	`role=button[name=/^Играть$/]`,
+}
+
+// yandexSDKProbe отдаёт рекламные запросы Yandex Games SDK, накопленные скриптом yandexAdScript.
+const yandexSDKProbe = `() => {
+	const g = window.__gtYa;
+	if (!g) return null;
+	return { events: g.events.splice(0) };
+}`
 
 // adStuckAfter — если реклама висит дольше и закрыть не удаётся, это считается проблемой.
 const adStuckAfter = 2 * time.Minute
@@ -61,6 +81,10 @@ type adGuard struct {
 	stuck      bool      // уже сообщали, что эта реклама не закрывается
 	bridge     bool      // в игре найден Playgama Bridge
 	rewardedAt time.Time // когда последний раз запускалась rewarded-реклама
+	// когда Yandex SDK последний раз просил обычную полноэкранную рекламу (adv-show-fullscreen)
+	yaFullscreenAt time.Time
+	yaFrame        playwright.Frame // фрейм игры Яндекса, куда приходят adv-callback-*
+	diagDone       bool             // диагностика «реклама висит» уже записана для текущей рекламы
 
 	Shown, Closed, Stuck int
 }
@@ -83,6 +107,32 @@ func (g *adGuard) active() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.onScreen
+}
+
+// yandexAdOpen — портал Яндекса сообщил игре, что реклама открыта (и ещё не закрыта).
+// Фрейм игры Яндекса находим по сообщениям SDK (window.__gtYaAd) и запоминаем.
+func (g *adGuard) yandexAdOpen() bool {
+	g.mu.Lock()
+	f := g.yaFrame
+	g.mu.Unlock()
+	if f == nil || f.IsDetached() {
+		f = nil
+		for _, c := range g.r.page.Frames() {
+			if c == g.r.page.MainFrame() || c.IsDetached() || !strings.Contains(c.URL(), "games.yandex.net") {
+				continue
+			}
+			f = c
+			break
+		}
+		if f == nil {
+			return false
+		}
+		g.mu.Lock()
+		g.yaFrame = f
+		g.mu.Unlock()
+	}
+	v, err := f.Evaluate(`() => window.__gtYaAd || ''`)
+	return err == nil && v == "open"
 }
 
 // lastRewarded — когда последний раз запускалась rewarded-реклама (по Bridge или по фрейму Google rewarded).
@@ -116,6 +166,34 @@ func (g *adGuard) tick() {
 		return
 	}
 	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, consentSelectors, "[окно] принял cookies")
+	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalPlaySelectors, "[портал] нажал «Играть»")
+
+	// Yandex Games SDK: игра просит портал показать рекламу — запоминаем rewarded (для обхода таких кнопок).
+	if v, err := r.page.MainFrame().Evaluate(yandexSDKProbe); err == nil && v != nil {
+		m, _ := v.(map[string]any)
+		evs, _ := m["events"].([]any)
+		for _, raw := range evs {
+			ev, _ := raw.(map[string]any)
+			name, _ := ev["e"].(string)
+			r.lg.Printf("[реклама] yandex sdk: %s", name)
+			if name == "adv-show-fullscreen" {
+				g.mu.Lock()
+				g.yaFullscreenAt = time.Now()
+				g.mu.Unlock()
+			}
+			if strings.Contains(name, "rewarded") {
+				at := time.Now()
+				if ms, ok := ev["t"].(float64); ok {
+					at = time.UnixMilli(int64(ms))
+				}
+				g.mu.Lock()
+				if at.Sub(g.rewardedAt) > 5*time.Second {
+					g.rewardedAt = at
+				}
+				g.mu.Unlock()
+			}
+		}
+	}
 
 	// Состояние по Bridge.
 	bridgeOpen := false
@@ -150,13 +228,14 @@ func (g *adGuard) tick() {
 		}
 	}
 	overlay := r.adOverlayVisible()
-	onScreen := bridgeOpen || overlay
+	yaOpen := g.yandexAdOpen()
+	onScreen := bridgeOpen || overlay || yaOpen
 
 	g.mu.Lock()
 	was := g.onScreen
 	g.onScreen = onScreen
 	if onScreen && !was {
-		g.since, g.stuck, g.clickedAt = time.Now(), false, time.Time{}
+		g.since, g.stuck, g.clickedAt, g.diagDone = time.Now(), false, time.Time{}, false
 		g.Shown++
 	}
 	since, clickedAt := g.since, g.clickedAt
@@ -164,10 +243,15 @@ func (g *adGuard) tick() {
 
 	switch {
 	case onScreen && !was:
-		// Игры без Bridge: rewarded узнаём по имени рекламного фрейма Google.
-		if !bridgeOpen {
+		// Игры без Bridge: rewarded узнаём по слоту рекламы Google («google_ads_iframe_/…/rewarded_…»).
+		// Только по имени слота: у safeframe имя — весь их HTML, там слово rewarded бывает и в обычной рекламе.
+		// Если Yandex SDK только что попросил обычную полноэкранную рекламу — это точно не rewarded.
+		g.mu.Lock()
+		yaFullscreen := time.Since(g.yaFullscreenAt) < 10*time.Second
+		g.mu.Unlock()
+		if !bridgeOpen && !yaFullscreen {
 			for _, f := range r.page.Frames() {
-				if !strings.Contains(f.Name(), "rewarded") || f.IsDetached() {
+				if f.IsDetached() || !strings.HasPrefix(f.Name(), "google_ads_iframe") || !strings.Contains(f.Name(), "rewarded") {
 					continue
 				}
 				el, err := f.FrameElement()
@@ -186,7 +270,7 @@ func (g *adGuard) tick() {
 				}
 			}
 		}
-		r.lg.Printf("[реклама] на экране (bridge: %v, оверлей: %v)", bridgeOpen, overlay)
+		r.lg.Printf("[реклама] на экране (bridge: %v, оверлей: %v, яндекс: %v)", bridgeOpen, overlay, yaOpen)
 		r.screenshot("ad")
 	case !onScreen && was:
 		how := "сама"
@@ -205,11 +289,41 @@ func (g *adGuard) tick() {
 
 	// Реклама на экране — пробуем закрыть. Пока идёт отсчёт (или не выдана награда),
 	// подходящей кнопки нет, и ничего не нажимается.
-	if time.Since(clickedAt) > adClickPause &&
-		r.clickFirstVisible(r.adFrames(), adCloseSelectors, fmt.Sprintf("[реклама] нажал «закрыть» через %s", time.Since(since).Round(time.Second))) {
+	if time.Since(clickedAt) > adClickPause {
+		msg := fmt.Sprintf("[реклама] нажал «закрыть» через %s", time.Since(since).Round(time.Second))
+		clicked := r.clickFirstVisible(r.adFrames(), adCloseSelectors, msg)
+		// Реклама самого портала (промо Яндекс Игр): своей кнопки Google нет — закрываем окно портала.
+		if !clicked && yaOpen && !overlay && time.Since(since) > 3*time.Second {
+			clicked = r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalAdCloseSelectors, msg+" (окно портала)")
+		}
+		if clicked {
+			g.mu.Lock()
+			g.clickedAt = time.Now()
+			g.mu.Unlock()
+		}
+	}
+	g.mu.Lock()
+	diag := !g.diagDone && time.Since(since) > 20*time.Second
+	if diag {
+		g.diagDone = true
+	}
+	g.mu.Unlock()
+	if yaOpen && !overlay && !bridgeOpen && time.Since(since) > 90*time.Second {
 		g.mu.Lock()
-		g.clickedAt = time.Now()
+		f := g.yaFrame
 		g.mu.Unlock()
+		if f != nil {
+			f.Evaluate(`() => { window.__gtYaAd = 'closed'; }`)
+		}
+		r.lg.Print("[реклама] Яндекс не сообщил о закрытии за 90 с — считаю рекламу закрытой")
+	}
+	if diag { // реклама не уходит — запишем, какие кнопки видны, чтобы научить стража
+		v, _ := r.page.MainFrame().Evaluate(`() => [...document.querySelectorAll('button, [role=button]')]
+			.filter(e => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden')
+			.map(e => (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 30) + ' .' + String(e.className).slice(0, 40))
+			.filter(s => s.length > 2).slice(0, 25).join(' | ')`)
+		r.lg.Printf("[реклама] висит 20 с, видимые кнопки страницы: %v", v)
+		r.screenshot("ad-long")
 	}
 	if time.Since(since) > adStuckAfter {
 		g.mu.Lock()
@@ -278,6 +392,9 @@ func (r *runner) clickFirstVisible(frames []playwright.Frame, selectors []string
 
 func shortFrame(f playwright.Frame) string {
 	if n := f.Name(); n != "" {
+		if r := []rune(n); len(r) > 60 { // у рекламных safeframe имя — весь их HTML
+			n = string(r[:60]) + "…"
+		}
 		return n
 	}
 	u := f.URL()

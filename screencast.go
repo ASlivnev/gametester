@@ -111,6 +111,31 @@ const gameReadyHookScript = `if (window.top === window) {
 	});
 }`
 
+// Yandex Games SDK просит портал показать рекламу сообщением в верхнее окно:
+// {source: "YandexGamesSDK", type: "adv-manager", action: "adv-show-fullscreen" | "adv-show-rewarded-video"}.
+const yandexAdScript = `if (window.top === window) {
+	addEventListener('message', e => {
+		const d = e.data;
+		if (!d || typeof d !== 'object' || d.source !== 'YandexGamesSDK' || d.type !== 'adv-manager') return;
+		if (!/^adv-show-/.test(d.action || '') || d.originMessageId) return;
+		const g = window.__gtYa || (window.__gtYa = { events: [] });
+		g.events.push({ e: d.action, t: Date.now() });
+	});
+}`
+
+// Портал Яндекса сообщает игре, что реклама открыта/закрыта (adv-callback-open / -close). Эти сообщения
+// приходят во фрейм игры — там и ловим. Так видна любая реклама Яндекса, в том числе его собственное промо,
+// а не только реклама Google.
+const yandexAdStateScript = `if (window.top !== window) {
+	addEventListener('message', e => {
+		const d = e.data;
+		if (!d || typeof d !== 'object' || d.type !== 'adv-manager') return;
+		const a = d.action || '';
+		if (a === 'adv-callback-open') window.__gtYaAd = 'open';
+		else if (/^adv-callback-(close|error|offline)/.test(a)) window.__gtYaAd = 'closed';
+	});
+}`
+
 // focusGame возвращает игру в видимую область и отдаёт ей фокус клавиатуры, как сделал бы игрок.
 // Порталы (Playgama) без фокуса на игре показывают «Click to keep playing» и рекламу «on return».
 func (r *runner) focusGame() {

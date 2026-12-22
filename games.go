@@ -27,6 +27,8 @@ type GameTemplate struct {
 	Headless   bool      `json:"headless"`
 	Repeat     bool      `json:"repeat"`
 	Scenario   []Step    `json:"scenario,omitempty"`
+	Setup      []Step    `json:"setup,omitempty"` // подготовка до ожидания игры (меню, выбор управления)
+	Keys       string    `json:"keys,omitempty"`  // клавиши игры: «W A S D U I O J K L Space»
 	Note       string    `json:"note,omitempty"`
 	Created    time.Time `json:"created"`
 	Updated    time.Time `json:"updated"`
