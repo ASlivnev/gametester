@@ -21,6 +21,7 @@ type GameTemplate struct {
 	URL        string    `json:"url"`
 	Program    string    `json:"program"`
 	SessionMin int       `json:"sessionMinutes"`
+	SessionMax int       `json:"sessionMaxMinutes,omitempty"` // >sessionMinutes — длительность случайная в диапазоне
 	NoAds      bool      `json:"noAds"`
 	Warp       bool      `json:"warp"`
 	Loop       bool      `json:"loop"`

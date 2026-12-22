@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -41,7 +42,9 @@ type Job struct {
 	Keys          string     `json:"keys,omitempty"`     // клавиши игры, «W A S D Space»
 	Headless      bool       `json:"headless"`
 	Program       string     `json:"program"`
-	SessionMin    int        `json:"sessionMinutes"`
+	SessionMin    int        `json:"sessionMinutes"`                  // длительность сессии, мин (или нижняя граница)
+	SessionMax    int        `json:"sessionMaxMinutes,omitempty"`     // верхняя граница: длительность случайная в [min, max]
+	SessionPlan   int        `json:"sessionPlannedMinutes,omitempty"` // выбранная для этого прогона длительность
 	Repeat        bool       `json:"repeat"`
 	NoAds         bool       `json:"noAds"`
 	Warp          bool       `json:"warp"`
@@ -491,6 +494,9 @@ func (s *server) handleTemplateSave(w http.ResponseWriter, r *http.Request) {
 	if t.SessionMin < 1 || t.SessionMin > 480 {
 		t.SessionMin = 60
 	}
+	if t.SessionMax < t.SessionMin || t.SessionMax > 480 {
+		t.SessionMax = 0 // фиксированная длительность
+	}
 	if t.Loop {
 		t.NoAds = true
 	}
@@ -584,6 +590,10 @@ func (s *server) runJob(room *Room, j *Job) {
 	j.Waiting, j.Status = false, statusRunning
 	now := time.Now()
 	j.Started = &now
+	j.SessionPlan = j.SessionMin
+	if j.SessionMax > j.SessionMin { // случайная длительность — своя для каждого прогона и круга
+		j.SessionPlan = j.SessionMin + rand.IntN(j.SessionMax-j.SessionMin+1)
+	}
 	s.mu.Unlock()
 	s.save(j)
 
@@ -597,7 +607,7 @@ func (s *server) runJob(room *Room, j *Job) {
 
 	cfg := s.base
 	cfg.URL, cfg.Dir, cfg.Headless = j.URL, dir, j.Headless
-	cfg.Session = time.Duration(j.SessionMin) * time.Minute
+	cfg.Session = time.Duration(j.SessionPlan) * time.Minute
 	cfg.Repeat = j.Repeat
 	cfg.Program = programByID(j.Program)
 	cfg.Steps = j.Scenario
@@ -624,6 +634,9 @@ func (s *server) runJob(room *Room, j *Job) {
 	lg.Printf("комната «%s»%s", room.Name, map[bool]string{true: ", шаблон «" + j.TemplateName + "»", false: ""}[j.TemplateName != ""])
 	if j.Loop {
 		lg.Printf("гоняю по кругу: круг %d", j.Round)
+	}
+	if j.SessionMax > j.SessionMin {
+		lg.Printf("длительность сессии: %d мин (случайно из %d–%d)", j.SessionPlan, j.SessionMin, j.SessionMax)
 	}
 	if res.Err == nil {
 		res = Run(cfg, lg, j.stop)
@@ -659,7 +672,7 @@ func (s *server) runJob(room *Room, j *Job) {
 			time.Sleep(time.Minute) // игра даже не загрузилась — не долбим сайт без паузы
 		}
 		n := *j
-		n.Round, n.Started, n.Finished, n.Error = j.Round+1, nil, nil, ""
+		n.Round, n.Started, n.Finished, n.Error, n.SessionPlan = j.Round+1, nil, nil, "", 0
 		n.ConsoleErrors, n.LoadMs, n.AdsShown, n.AdsClosed, n.AdsStuck, n.BotActions = 0, 0, 0, 0, 0, 0
 		n.stopRequested = false
 		if n.LoopID == "" {
@@ -705,8 +718,9 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Keys       string          `json:"keys"`
 		Headless   bool            `json:"headless"`
 		Program    string          `json:"program"`
-		Session    *int            `json:"sessionMinutes"` // по умолчанию 60
-		Repeat     *bool           `json:"repeat"`         // по умолчанию true
+		Session    *int            `json:"sessionMinutes"`    // по умолчанию 60
+		SessionMax int             `json:"sessionMaxMinutes"` // 0 или = sessionMinutes — фиксированная длительность
+		Repeat     *bool           `json:"repeat"`            // по умолчанию true
 		NoAds      bool            `json:"noAds"`
 		Warp       bool            `json:"warp"`
 		Loop       bool            `json:"loop"`
@@ -742,6 +756,10 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "длительность сессии — от 1 до 480 минут")
 		return
 	}
+	if req.SessionMax != 0 && (req.SessionMax < sessionMin || req.SessionMax > 480) {
+		httpError(w, http.StatusBadRequest, "верхняя граница сессии — от %d до 480 минут", sessionMin)
+		return
+	}
 	if req.Repeat != nil {
 		repeat = *req.Repeat
 	}
@@ -761,7 +779,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	j, err := s.enqueue(room, &Job{
 		URL: u.String(), Scenario: steps, Setup: setup, Keys: strings.TrimSpace(req.Keys), Headless: req.Headless, Program: programByID(req.Program).ID,
-		SessionMin: sessionMin, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
+		SessionMin: sessionMin, SessionMax: req.SessionMax, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
 		TemplateID: req.TemplateID, TemplateName: tplName,
 	})
 	if err != nil {

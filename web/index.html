@@ -197,7 +197,13 @@ const post = (path, body, method = 'POST') => api(path, { method, headers: { 'Co
 function fmtTime(t) { return new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
 function badge(el, s) { el.className = 'badge b-' + s; el.textContent = statusText[s] || s; }
 function clock(sec) { sec = Math.max(0, Math.floor(sec)); return [sec / 3600, sec % 3600 / 60, sec % 60].map((n) => String(Math.floor(n)).padStart(2, '0')).join(':'); }
-function progress(j) { return j && j.started ? clock((Date.now() - new Date(j.started)) / 1000) + ' из ' + clock((j.sessionMinutes || 0) * 60) : ''; }
+function progress(j) { return j && j.started ? clock((Date.now() - new Date(j.started)) / 1000) + ' из ' + clock((j.sessionPlannedMinutes || j.sessionMinutes || 0) * 60) : ''; }
+// «60 мин», «47 мин (из 30–90)» или «30–90 мин», если длительность ещё не выбрана
+function sessionText(j) {
+  if (!(j.sessionMaxMinutes > j.sessionMinutes)) return (j.sessionMinutes || 0) + ' мин';
+  const range = j.sessionMinutes + '–' + j.sessionMaxMinutes;
+  return j.sessionPlannedMinutes ? j.sessionPlannedMinutes + ' мин (из ' + range + ')' : range + ' мин';
+}
 function flags(j) { return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp ? '🌐 WARP' : ''].filter(Boolean).join(' · '); }
 function jobTitle(j) { return j.templateName ? '🗂 ' + j.templateName : j.url; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
@@ -216,7 +222,9 @@ function formHTML(p) {
       <summary>Подготовка до игры (JSON) — меню, выбор управления, «Начать»</summary>
       <textarea id="${p}-setup" spellcheck="false" style="min-height:90px" placeholder='[{"action": "clickText", "text": "WASD + UIO / JKL", "timeoutMs": 120000}, {"action": "key", "key": "Space"}]'></textarea>
     </details>
-    <label>Игровая сессия <input type="number" id="${p}-session" value="60" min="1" max="480" style="width:70px"> мин</label>
+    <label>Игровая сессия от <input type="number" id="${p}-session" value="60" min="1" max="480" style="width:70px">
+      до <input type="number" id="${p}-sessionMax" value="60" min="1" max="480" style="width:70px"> мин</label>
+    <div class="muted" style="margin:-4px 0 6px;font-size:12px">Длительность выбирается случайно в этом диапазоне — для каждого прогона и каждого круга. Одинаковые числа — ровно столько.</div>
     <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
     <label><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
     <label><input type="checkbox" id="${p}-loop"> 🔁 Гонять по кругу (только без рекламы)</label>
@@ -252,9 +260,13 @@ function readForm(p) {
   const rawSetup = $(p + '-setup').value.trim();
   if (rawSetup) { try { setup = JSON.parse(rawSetup); } catch (e) { throw new Error('Подготовка — не валидный JSON: ' + e.message); } }
   const prog = document.querySelector(`input[name=${p}-prog]:checked`);
+  const sMin = parseInt($(p + '-session').value, 10), sMax = parseInt($(p + '-sessionMax').value, 10) || sMin;
+  if (!(sMin >= 1 && sMin <= 480) || !(sMax >= 1 && sMax <= 480)) throw new Error('Длительность сессии — от 1 до 480 минут');
+  if (sMax < sMin) throw new Error('В длительности сессии «до» меньше, чем «от»');
   return {
+    sessionMaxMinutes: sMax > sMin ? sMax : 0,
     keys: $(p + '-keys').value.trim(), setup,
-    url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: parseInt($(p + '-session').value, 10),
+    url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: sMin,
     noAds: $(p + '-noAds').checked, warp: $(p + '-warp').checked, loop: $(p + '-loop').checked,
     headless: $(p + '-headless').checked, repeat: $(p + '-repeat').checked, scenario,
   };
@@ -263,6 +275,7 @@ function fillForm(p, t) {
   $(p + '-url').value = t.url || '';
   const r = document.querySelector(`input[name=${p}-prog][value="${t.program || 'player'}"]`); if (r) r.checked = true;
   $(p + '-session').value = t.sessionMinutes || 60;
+  $(p + '-sessionMax').value = t.sessionMaxMinutes || t.sessionMinutes || 60;
   for (const k of ['noAds', 'warp', 'loop', 'headless']) $(p + '-' + k).checked = !!t[k];
   $(p + '-repeat').checked = t.repeat !== false;
   $(p + '-scenario').value = t.scenario ? JSON.stringify(t.scenario, null, 2) : '';
@@ -414,7 +427,7 @@ async function refreshRuns() {
     const b = document.createElement('span'); badge(b, j.waiting ? 'waiting' : j.status);
     const u = document.createElement('span'); u.className = 'url'; u.textContent = jobTitle(j); u.title = j.url;
     const m = document.createElement('span'); m.className = 'meta';
-    m.textContent = [programNames[j.program], flags(j), fmtTime(j.created), j.sessionMinutes + ' мин', j.status === 'running' ? progress(j) : '',
+    m.textContent = [programNames[j.program], flags(j), fmtTime(j.created), sessionText(j), j.status === 'running' ? progress(j) : '',
       j.loadMs ? 'загрузка ' + (j.loadMs / 1000).toFixed(1) + ' с' : '', j.consoleErrors ? 'ошибок: ' + j.consoleErrors : ''].filter(Boolean).join(' · ');
     li.append(b, u, m); li.onclick = () => { selected = j.id; refresh(); }; ul.append(li);
   }
@@ -436,7 +449,7 @@ async function refreshDetail() {
   $('dStop').textContent = j.loop ? '■ Остановить цикл' : '■ Стоп';
   $('dMeta').textContent = [
     'запуск ' + fmtTime(j.created), flags(j), j.status === 'running' ? progress(j) : '',
-    j.sessionMinutes ? 'сессия ' + j.sessionMinutes + ' мин' : '',
+    j.sessionMinutes ? 'сессия ' + sessionText(j) : '',
     j.loadMs ? 'загрузка игры ' + (j.loadMs / 1000).toFixed(1) + ' с' : '',
     'ошибок в консоли: ' + j.consoleErrors,
     j.finished && !j.noAds ? 'реклама: показано ' + j.adsShown + ', закрыто ботом ' + j.adsClosed + (j.adsStuck ? ', НЕ закрылась ' + j.adsStuck : '') : '',
@@ -491,7 +504,7 @@ async function loadTemplates() {
     c.innerHTML = `
       <div class="name">🗂 ${esc(t.name)}</div>
       <div class="row" style="margin:4px 0"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></div>
-      <div class="muted">${esc(programNames[t.program] || '')} · ${t.sessionMinutes} мин${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}${t.setup ? ' · подготовка: ' + t.setup.length + ' шагов' : ''}${t.keys ? ' · клавиши: ' + esc(t.keys) : ''}</div>
+      <div class="muted">${esc(programNames[t.program] || '')} · ${sessionText(t)}${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}${t.setup ? ' · подготовка: ' + t.setup.length + ' шагов' : ''}${t.keys ? ' · клавиши: ' + esc(t.keys) : ''}</div>
       ${t.note ? `<div class="muted" style="margin-top:4px">${esc(t.note)}</div>` : ''}
       <div class="learn"><b>Обучение бота</b>${learn}</div>
       <div class="row"><select class="field rsel" style="flex:1"></select><button class="run">▶ Запустить</button></div>
