@@ -42,9 +42,13 @@ var portalAdCloseSelectors = []string{
 	`button[aria-label="Close"]`,
 }
 
-// Кнопки запуска игры на страницах порталов (только верхняя страница): карточка Яндекс Игр «Играть».
+// Кнопки запуска / возврата в игру на страницах порталов (только верхняя страница):
+// карточка Яндекс Игр «Играть»; окно Playgama «We skipped the ad this time — Continue playing»,
+// которое появляется, когда реклама не загрузилась (в том числе в режиме «Без рекламы»).
 var portalPlaySelectors = []string{
 	`role=button[name=/^Играть$/]`,
+	`role=button[name=/^\s*(Continue playing|Keep playing|Back to game|Продолжить игру|Вернуться к игре)\s*$/i]`,
+	`text=/^\s*(Continue playing|Keep playing|Back to game|Продолжить игру|Вернуться к игре)\s*$/i`,
 }
 
 // yandexSDKProbe отдаёт рекламные запросы Yandex Games SDK, накопленные скриптом yandexAdScript.
@@ -166,7 +170,7 @@ func (g *adGuard) tick() {
 		return
 	}
 	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, consentSelectors, "[окно] принял cookies")
-	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalPlaySelectors, "[портал] нажал «Играть»")
+	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalPlaySelectors, "[портал] нажал кнопку возврата в игру")
 
 	// Yandex Games SDK: игра просит портал показать рекламу — запоминаем rewarded (для обхода таких кнопок).
 	if v, err := r.page.MainFrame().Evaluate(yandexSDKProbe); err == nil && v != nil {

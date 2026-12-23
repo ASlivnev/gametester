@@ -422,6 +422,25 @@ func (r *runner) perform(a botAction, box *playwright.Rect) error {
 
 var errBlocked = fmt.Errorf("точка перекрыта")
 
+// diagnoseOverlay — клики бота долго упираются в перекрытие: пишет в лог, что лежит поверх центра игры,
+// и пробует кнопки возврата в игру на странице портала (окна вида «Continue playing»).
+func (r *runner) diagnoseOverlay(box *playwright.Rect, shot bool) {
+	v, _ := r.page.MainFrame().Evaluate(`([x, y]) => {
+		const e = document.elementFromPoint(x, y);
+		if (!e) return '';
+		const box = e.closest('[class]') || e;
+		return e.tagName + '.' + String(box.className).slice(0, 50) + ' «' + (box.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80) + '»';
+	}`, []float64{box.X + box.Width/2, box.Y + box.Height/2})
+	r.lg.Printf("[бот] клики 20 раз подряд упираются в перекрытие; поверх игры: %v", v)
+	if shot {
+		r.screenshot("blocked")
+	}
+	if r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalPlaySelectors, "[портал] нажал кнопку возврата в игру") {
+		return
+	}
+	r.tryContinue(func(string) bool { return false })
+}
+
 // autoplay — бот играет сам до момента until.
 func (r *runner) autoplay(until time.Time) error {
 	b := loadBrain(r.brainPath, r.url)
@@ -442,8 +461,8 @@ func (r *runner) autoplay(until time.Time) error {
 	r.focusGame()
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	noise := 0.0
-	var actions, effective, novelScreens, streak, boostLeft, grabErrors, blocked, adTests int
-	lastReport, lastSave, lastStuckShot, lastAdTest := time.Now(), time.Now(), time.Time{}, time.Now()
+	var actions, effective, novelScreens, streak, boostLeft, grabErrors, blocked, blockedStreak, adTests int
+	lastReport, lastSave, lastStuckShot, lastAdTest, lastBlockedShot := time.Now(), time.Now(), time.Time{}, time.Now(), time.Time{}
 	start := time.Now()
 
 	// Недавние действия — чтобы понять, какое из них запустило rewarded-рекламу.
@@ -536,10 +555,18 @@ func (r *runner) autoplay(until time.Time) error {
 			cur.Close()
 			if err == errBlocked { // что-то поверх игры — пусть страж рекламы разберётся
 				blocked++
+				blockedStreak++
+				if blockedStreak%20 == 0 { // долго перекрыто — разберёмся, что это, и попробуем закрыть
+					r.diagnoseOverlay(box, time.Since(lastBlockedShot) > 5*time.Minute)
+					if time.Since(lastBlockedShot) > 5*time.Minute {
+						lastBlockedShot = time.Now()
+					}
+				}
 				r.focusGame()
 				r.page.WaitForTimeout(1000)
 				continue
 			}
+			blockedStreak = 0
 			return err
 		}
 		actions++
