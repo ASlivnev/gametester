@@ -43,6 +43,7 @@ type botAction struct {
 	Kind   string  // click, key, hold, swipe
 	FX, FY float64 // точка в долях canvas
 	DX, DY float64 // направление свайпа
+	TX, TY float64 // куда перетаскивать (drag), доли canvas
 	Key    string
 	Keys   []string // для hold
 	HoldMs int
@@ -196,13 +197,23 @@ func (b *brain) learn(a botAction, state string, change float64, novel bool, pro
 	case change < 0.35:
 		reward = 0.6 + 0.4*math.Min(1, change/0.05)
 	case a.Kind == "key" || a.Kind == "hold":
-		reward = 0.8 // клавиши меню почти не листают: смена всего кадра — это движение в 3D-игре
+		// клавиши меню почти не листают: смена всего кадра — это движение в 3D-игре
+		// (но в тайкуне это просто сдвиг камеры — там программа ценит его ниже)
+		reward = 0.8
+		if prog.KeyMoveReward > 0 {
+			reward = prog.KeyMoveReward
+		}
 	default:
 		reward = prog.TransitionReward
 	}
 	if novel {
 		s.Novel++
 		reward = math.Min(1, reward+prog.NoveltyBonus)
+	}
+	// Тайкун: клавиши и свайпы — это камера. Сколько бы ни менялось на экране, камера не игра:
+	// без потолка бот только и крутит её, уводя поле из кадра.
+	if prog.KeyMoveReward > 0 && prog.Drags && (a.Kind == "key" || a.Kind == "hold" || a.Kind == "swipe") {
+		reward = math.Min(reward, prog.KeyMoveReward)
 	}
 	alpha := math.Max(0.1, 1/float64(s.Tries))
 	s.Effect = s.Effect*(1-alpha) + reward*alpha
@@ -240,35 +251,59 @@ func cellID(fx, fy float64) string {
 }
 
 // keyCandidates — действия из клавиш шаблона: нажатия, удержания и связки по две (направление + удар).
-func keyCandidates(keys []string, rng *rand.Rand) []botAction {
+func keyCandidates(keys []string, rng *rand.Rand, holdMax int) []botAction {
 	var out []botAction
+	hold := func(lo int) int { return lo + rng.Intn(max(1, holdMax-lo)) }
 	for _, k := range keys {
 		out = append(out,
 			botAction{ID: "key:" + k, Kind: "key", Key: k},
-			botAction{ID: "hold:" + k, Kind: "hold", Keys: []string{k}, HoldMs: 300 + rng.Intn(900)})
+			botAction{ID: "hold:" + k, Kind: "hold", Keys: []string{k}, HoldMs: hold(200)})
 	}
 	for i := 0; i < 6 && len(keys) > 1; i++ {
 		a, b := keys[rng.Intn(len(keys))], keys[rng.Intn(len(keys))]
 		if a != b {
-			out = append(out, botAction{ID: "hold:" + a + "+" + b, Kind: "hold", Keys: []string{a, b}, HoldMs: 250 + rng.Intn(600)})
+			out = append(out, botAction{ID: "hold:" + a + "+" + b, Kind: "hold", Keys: []string{a, b}, HoldMs: hold(200)})
 		}
 	}
 	return out
 }
 
-func candidates(s *shot, rng *rand.Rand, keys []string, keysOnly bool) []botAction {
-	if keysOnly { // программа «Клавиатура»: только клавиши (из шаблона или стандартные)
+func candidates(s *shot, rng *rand.Rand, keys []string, prog Program) []botAction {
+	holdMax := prog.HoldMaxMs
+	if holdMax == 0 {
+		holdMax = 1200
+	}
+	if prog.KeysOnly { // программа «Клавиатура»: только клавиши (из шаблона или стандартные)
 		if len(keys) == 0 {
 			keys = append([]string{"ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Enter"}, "KeyZ", "KeyX", "KeyC")
 		}
-		return keyCandidates(keys, rng)
+		return keyCandidates(keys, rng, holdMax)
 	}
 	w, h := s.size()
 	var out []botAction
+	var objects [][2]float64 // центры найденных объектов — для перетаскиваний
 	for _, r := range s.buttons() {
 		fx := float64(r.Min.X+r.Max.X) / 2 / float64(w)
 		fy := float64(r.Min.Y+r.Max.Y) / 2 / float64(h)
 		out = append(out, botAction{ID: cellID(fx, fy), Kind: "click", FX: fx, FY: fy, Button: true})
+		objects = append(objects, [2]float64{fx, fy})
+	}
+	// Тайкуны: перетащить объект (зону, постройку) на другой объект или в случайное место.
+	// ID — клетка старта и грубая (4×3) клетка финиша: так опыт обобщается между похожими перетаскиваниями.
+	if prog.Drags && len(objects) > 0 {
+		for range 10 {
+			from := objects[rng.Intn(len(objects))]
+			to := [2]float64{0.1 + 0.8*rng.Float64(), 0.1 + 0.8*rng.Float64()}
+			if len(objects) > 1 && rng.Intn(10) < 7 { // чаще «объект → объект»: зона продажи → метка
+				to = objects[rng.Intn(len(objects))]
+			}
+			if math.Abs(from[0]-to[0])+math.Abs(from[1]-to[1]) < 0.1 {
+				continue
+			}
+			id := fmt.Sprintf("drag:%s>%d:%d", strings.TrimPrefix(cellID(from[0], from[1]), "click:"),
+				min(3, int(to[0]*4)), min(2, int(to[1]*3)))
+			out = append(out, botAction{ID: id, Kind: "drag", FX: from[0], FY: from[1], TX: to[0], TY: to[1], Button: true})
+		}
 	}
 	for range 10 {
 		fx := (float64(rng.Intn(gridW)) + 0.3 + 0.4*rng.Float64()) / gridW
@@ -276,13 +311,13 @@ func candidates(s *shot, rng *rand.Rand, keys []string, keysOnly bool) []botActi
 		out = append(out, botAction{ID: cellID(fx, fy), Kind: "click", FX: fx, FY: fy})
 	}
 	if len(keys) > 0 { // у игры свои клавиши — вместо стандартного набора
-		out = append(out, keyCandidates(keys, rng)...)
+		out = append(out, keyCandidates(keys, rng, holdMax)...)
 	} else {
 		for _, k := range botKeys {
 			out = append(out, botAction{ID: "key:" + k, Kind: "key", Key: k})
 		}
 		for _, keys := range botHolds {
-			out = append(out, botAction{ID: "hold:" + strings.Join(keys, "+"), Kind: "hold", Keys: keys, HoldMs: 600 + rng.Intn(1400)})
+			out = append(out, botAction{ID: "hold:" + strings.Join(keys, "+"), Kind: "hold", Keys: keys, HoldMs: 600 + rng.Intn(max(1, min(1400, holdMax-600)))})
 		}
 	}
 
@@ -360,6 +395,17 @@ func (r *runner) perform(a botAction, box *playwright.Rect) error {
 		mouse.Move(x, y)
 		mouse.Down()
 		r.page.WaitForTimeout(80)
+		return mouse.Up()
+	case "drag": // перетаскивание объекта: нажать, плавно довести, отпустить
+		x2, y2 := box.X+box.Width*a.TX, box.Y+box.Height*a.TY
+		if !r.pointClear(x, y) || !r.pointClear(x2, y2) {
+			return errBlocked
+		}
+		mouse.Move(x, y)
+		mouse.Down()
+		r.page.WaitForTimeout(120)
+		mouse.Move(x2, y2, playwright.MouseMoveOptions{Steps: playwright.Int(20)})
+		r.page.WaitForTimeout(120)
 		return mouse.Up()
 	case "swipe":
 		x2, y2 := x+box.Width*a.DX, y+box.Height*a.DY
@@ -481,7 +527,7 @@ func (r *runner) autoplay(until time.Time) error {
 		if boostLeft > 0 { // застряли — больше случайного (Игроку — умеренно, чтобы не уходил в меню)
 			eps, boostLeft = math.Min(0.6, prog.Epsilon*5), boostLeft-1
 		}
-		a := b.choose(candidates(cur, rng, r.keys, prog.KeysOnly), state, eps, prog, rng)
+		a := b.choose(candidates(cur, rng, r.keys, prog), state, eps, prog, rng)
 		recent = append(recent, done{a, time.Now()})
 		if len(recent) > 8 {
 			recent = recent[1:]

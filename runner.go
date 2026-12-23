@@ -477,6 +477,7 @@ type runner struct {
 	lastMonitor  atomic.Int64 // время последнего замера монитора, UnixNano
 	live         *liveFrame   // кадры для миниатюры комнаты (может быть nil)
 	keys         []string     // клавиши игры из шаблона
+	dangerLogged map[string]bool
 }
 
 const canvasSelector = "#unity-canvas, canvas"
@@ -538,7 +539,7 @@ func (r *runner) pointClear(x, y float64) bool {
 			const c = document.querySelector('`+canvasSelector+`');
 			return !!el && !!c && (el === c || (c.parentElement && c.parentElement.contains(el)));
 		}`, pt)
-		return err == nil && v == true
+		return err == nil && v == true && r.notDangerous(f, x, y)
 	}
 	el, err := f.FrameElement()
 	if err != nil {
@@ -546,7 +547,44 @@ func (r *runner) pointClear(x, y float64) bool {
 	}
 	defer el.Dispose()
 	v, err := el.Evaluate(`(frame, [x, y]) => document.elementFromPoint(x, y) === frame`, pt)
-	return err == nil && v == true
+	if err != nil || v != true {
+		return false
+	}
+	box, err := el.BoundingBox() // координаты внутри фрейма игры
+	if err != nil || box == nil {
+		return false
+	}
+	return r.notDangerous(f, x-box.X, y-box.Y)
+}
+
+// dangerJS — элемент под курсором (или его родитель) — кнопка необратимого действия.
+const dangerJS = `([x, y]) => {
+	for (let e = document.elementFromPoint(x, y), i = 0; e && i < 5; e = e.parentElement, i++) {
+		const t = ((e.innerText || '') + ' ' + (e.getAttribute && e.getAttribute('aria-label') || '')).trim();
+		// только сама кнопка (короткий текст), а не весь диалог, где она лежит рядом с «Продолжить»
+		if (t.length < 30 && /сброс|сбросить|reset|удалить|delete|стереть|erase|wipe|начать заново/i.test(t)) return t.replace(/\s+/g, ' ');
+	}
+	return '';
+}`
+
+// notDangerous — в точке (в координатах фрейма f) нет кнопок сброса прогресса, удаления и т.п.
+// Защищает и от случайных кликов бота по HTML-меню поверх игры («Пауза → Сбросить прогресс»).
+func (r *runner) notDangerous(f playwright.Frame, x, y float64) bool {
+	v, err := f.Evaluate(dangerJS, []float64{x, y})
+	if err != nil {
+		return true // не смогли проверить — canvas без HTML-оверлея, как обычно
+	}
+	if t, _ := v.(string); t != "" {
+		if r.dangerLogged == nil {
+			r.dangerLogged = map[string]bool{}
+		}
+		if !r.dangerLogged[t] {
+			r.dangerLogged[t] = true
+			r.lg.Printf("[бот] не нажимаю: под курсором «%s»", t)
+		}
+		return false
+	}
+	return true
 }
 
 // waitForUnity ждёт появления canvas (в любом фрейме) и исчезновения лоадера стандартного Unity-шаблона.
@@ -715,7 +753,7 @@ func (r *runner) clickText(s Step) error {
 
 // continueRe — HTML-кнопки, которыми игра продолжается после проигрыша/паузы/меню.
 // Нажимаются, когда бот застрял (программа «Клавиатура» иначе мышью не кликает).
-const continueRe = `/^\s*(продолжить|играть снова|играть ещё|играть еще|ещё раз|еще раз|начать игру|начать заново|заново|в бой|continue|play again|restart|retry|try again|start|ok)\s*$/i`
+const continueRe = `/^\s*(продолжить|играть снова|играть ещё|играть еще|ещё раз|еще раз|начать игру|в бой|continue|play again|restart|retry|try again|start|ok)\s*$/i`
 
 // tryContinue нажимает первую видимую кнопку «продолжить» в игре. Возвращает её текст или "".
 func (r *runner) tryContinue(skip func(text string) bool) string {
