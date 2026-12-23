@@ -65,7 +65,46 @@ type brain struct {
 	// Действия, после которых игра запускала rewarded-рекламу (кнопки «подсказка за просмотр» и т.п.).
 	// Бот их больше не нажимает — и в следующих сессиях тоже.
 	AdButtons map[string]int `json:"adButtons"`
-	noEffect  map[string]int // экран|действие → сколько раз ничего не дало (только в этой сессии)
+	// Отпечатки экранов, на которых действие запускало rewarded. Запрет действует только на похожих экранах:
+	// клетка, где на одном окне была «Подсказка за рекламу», на другом окне может быть обычной «OK».
+	// Старые запреты без отпечатков — мягкие: обходятся, пока бот не застрял.
+	AdScreens map[string][]string `json:"adScreens,omitempty"`
+	noEffect  map[string]int      // экран|действие → сколько раз ничего не дало (только в этой сессии)
+}
+
+// similarScreens — отпечатки (shot.hash) почти совпадают: отличается не больше 1/6 клеток 16×9.
+func similarScreens(a, b string) bool {
+	x, err1 := hex.DecodeString(a)
+	y, err2 := hex.DecodeString(b)
+	if err1 != nil || err2 != nil || len(x) != len(y) {
+		return false
+	}
+	diff := 0
+	for i := range x {
+		for v := x[i] ^ y[i]; v != 0; v >>= 2 {
+			if v&3 != 0 {
+				diff++
+			}
+		}
+	}
+	return diff <= len(x)*4/6
+}
+
+// adBanned — действие запускало rewarded на похожем экране (или это старый запрет без отпечатка, и бот не застрял).
+func (b *brain) adBanned(id, state string, stuck bool) bool {
+	if b.AdButtons[id] == 0 {
+		return false
+	}
+	screens := b.AdScreens[id]
+	if len(screens) == 0 {
+		return !stuck || strings.HasPrefix(id, "text:")
+	}
+	for _, s := range screens {
+		if similarScreens(s, state) {
+			return true
+		}
+	}
+	return false
 }
 
 // brainPath — файл опыта для игры и программы. У программ разные цели (Исследователя поощряют
@@ -99,6 +138,9 @@ func loadBrain(path, game string) *brain {
 	if b.AdButtons == nil {
 		b.AdButtons = map[string]int{}
 	}
+	if b.AdScreens == nil {
+		b.AdScreens = map[string][]string{}
+	}
 	b.noEffect = map[string]int{}
 	return b
 }
@@ -131,11 +173,11 @@ func (a botAction) atEdge() bool {
 	return a.FX < 0.16 || a.FX > 0.85 || a.FY < 0.15 || a.FY > 0.9
 }
 
-func (b *brain) choose(cands []botAction, state string, eps float64, prog Program, rng *rand.Rand) botAction {
-	// Кнопки, запускающие rewarded-рекламу, не выбираются вообще — даже случайно.
+func (b *brain) choose(cands []botAction, state string, eps float64, prog Program, rng *rand.Rand, stuck bool) botAction {
+	// Кнопки, запускающие rewarded-рекламу на этом экране, не выбираются вообще — даже случайно.
 	allowed := cands[:0:0]
 	for _, a := range cands {
-		if b.AdButtons[a.ID] == 0 {
+		if !b.adBanned(a.ID, state, stuck) {
 			allowed = append(allowed, a)
 		}
 	}
@@ -467,8 +509,9 @@ func (r *runner) autoplay(until time.Time) error {
 
 	// Недавние действия — чтобы понять, какое из них запустило rewarded-рекламу.
 	type done struct {
-		a  botAction
-		at time.Time
+		a     botAction
+		at    time.Time
+		state string // отпечаток экрана, на котором действие сделано
 	}
 	var recent []done
 	seenRewarded := r.ads.lastRewarded()
@@ -482,8 +525,11 @@ func (r *runner) autoplay(until time.Time) error {
 			d := recent[i]
 			if d.at.Before(t.Add(200*time.Millisecond)) && t.Sub(d.at) < 3*time.Second {
 				b.AdButtons[d.a.ID]++
+				if d.state != "" && len(b.AdScreens[d.a.ID]) < 20 {
+					b.AdScreens[d.a.ID] = append(b.AdScreens[d.a.ID], d.state)
+				}
 				b.stat(d.a.ID).Effect = 0
-				r.lg.Printf("[бот] действие %s запустило rewarded-рекламу — больше его не нажимаю", d.a.ID)
+				r.lg.Printf("[бот] действие %s запустило rewarded-рекламу — на этом экране больше его не нажимаю", d.a.ID)
 				r.screenshot("rewarded-button")
 				break
 			}
@@ -546,8 +592,8 @@ func (r *runner) autoplay(until time.Time) error {
 		if boostLeft > 0 { // застряли — больше случайного (Игроку — умеренно, чтобы не уходил в меню)
 			eps, boostLeft = math.Min(0.6, prog.Epsilon*5), boostLeft-1
 		}
-		a := b.choose(candidates(cur, rng, r.keys, prog), state, eps, prog, rng)
-		recent = append(recent, done{a, time.Now()})
+		a := b.choose(candidates(cur, rng, r.keys, prog), state, eps, prog, rng, boostLeft > 0)
+		recent = append(recent, done{a, time.Now(), state})
 		if len(recent) > 8 {
 			recent = recent[1:]
 		}
@@ -596,7 +642,7 @@ func (r *runner) autoplay(until time.Time) error {
 			// Кнопки, после которых запускалась rewarded-реклама, не нажимаем.
 			at := time.Now()
 			if text := r.tryContinue(func(t string) bool { return b.AdButtons["text:"+t] > 0 }); text != "" {
-				recent = append(recent, done{botAction{ID: "text:" + text, Kind: "text"}, at})
+				recent = append(recent, done{botAction{ID: "text:" + text, Kind: "text"}, at, ""})
 				streak = 0
 				r.page.WaitForTimeout(1500)
 			}
