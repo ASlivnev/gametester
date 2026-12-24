@@ -68,8 +68,11 @@ type brain struct {
 	// Отпечатки экранов, на которых действие запускало rewarded. Запрет действует только на похожих экранах:
 	// клетка, где на одном окне была «Подсказка за рекламу», на другом окне может быть обычной «OK».
 	// Старые запреты без отпечатков — мягкие: обходятся, пока бот не застрял.
-	AdScreens map[string][]string `json:"adScreens,omitempty"`
-	noEffect  map[string]int      // экран|действие → сколько раз ничего не дало (только в этой сессии)
+	AdScreens  map[string][]string `json:"adScreens,omitempty"`
+	noEffect   map[string]int      // экран|действие → сколько раз ничего не дало (только в этой сессии)
+	liftedBans int                 // сколько старых запретов без привязки к экрану снято при загрузке
+	// экран → сколько действий подряд на нём ничего не изменили (только в этой сессии)
+	screenFails map[string]int
 }
 
 // similarScreens — отпечатки (shot.hash) почти совпадают: отличается не больше 1/6 клеток 16×9.
@@ -141,7 +144,20 @@ func loadBrain(path, game string) *brain {
 	if b.AdScreens == nil {
 		b.AdScreens = map[string][]string{}
 	}
+	// Старые запреты кликов без отпечатка экрана снимаем: они запрещали клетку на любом экране
+	// (в Word builder — «OK» на окне слова, потому что там же была «Get it» подсказки). Если кнопка
+	// действительно рекламная, бот один раз это увидит и запомнит уже с привязкой к экрану.
+	for id := range b.AdButtons {
+		if len(b.AdScreens[id]) == 0 && !strings.HasPrefix(id, "text:") {
+			delete(b.AdButtons, id)
+			if s := b.Actions[id]; s != nil {
+				s.Effect = 0.6
+			}
+			b.liftedBans++
+		}
+	}
 	b.noEffect = map[string]int{}
+	b.screenFails = map[string]int{}
 	return b
 }
 
@@ -211,6 +227,11 @@ func (b *brain) choose(cands []botAction, state string, eps float64, prog Progra
 		score := s.Effect + 0.25*math.Sqrt(math.Log(float64(total)+2)/float64(s.Tries+1))
 		if a.Button {
 			score += 0.15
+			// На этом экране уже ничего не срабатывает — скорее всего, окно ждёт кнопку («OK», «Далее»):
+			// найденные кнопки, которые здесь ещё не пробовали, — в первую очередь.
+			if stuckHere := b.screenFails[state]; stuckHere >= 3 && b.noEffect[state+"|"+a.ID] == 0 && a.Kind == "click" {
+				score += 0.6
+			}
 		}
 		if a.atEdge() {
 			score -= prog.EdgePenalty
@@ -264,6 +285,12 @@ func (b *brain) learn(a botAction, state string, change float64, novel bool, pro
 			b.noEffect = map[string]int{}
 		}
 		b.noEffect[state+"|"+a.ID]++
+		if len(b.screenFails) > 2000 {
+			b.screenFails = map[string]int{}
+		}
+		b.screenFails[state]++
+	} else {
+		delete(b.screenFails, state)
 	}
 }
 
@@ -497,8 +524,11 @@ func (r *runner) autoplay(until time.Time) error {
 
 	prog := r.prog
 	r.lg.Printf("[бот] программа: %s", prog.Name)
+	if b.liftedBans > 0 {
+		r.lg.Printf("[бот] снял %d старых запретов rewarded без привязки к экрану", b.liftedBans)
+	}
 	if len(b.AdButtons) > 0 {
-		r.lg.Printf("[бот] не нажимаю %d действий, которые раньше запускали rewarded-рекламу", len(b.AdButtons))
+		r.lg.Printf("[бот] не нажимаю %d действий, которые раньше запускали rewarded-рекламу (на своих экранах)", len(b.AdButtons))
 	}
 	r.focusGame()
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
