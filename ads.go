@@ -51,6 +51,13 @@ var portalPlaySelectors = []string{
 	`text=/^\s*(Continue playing|Keep playing|Back to game|Продолжить игру|Вернуться к игре)\s*$/i`,
 }
 
+// Окна только порталов Playgama: «Ad blocker stops your rewards! [Skip] [Activate Ad-free]» — жмём Skip.
+// «Activate Ad-free» (подписка) не нажимается никогда. На других сайтах «Skip» может значить что угодно.
+var playgamaSkipSelectors = []string{
+	`role=button[name=/^\s*Skip\s*$/i]`,
+	`text=/^\s*Skip\s*$/i`,
+}
+
 // yandexSDKProbe отдаёт рекламные запросы Yandex Games SDK, накопленные скриптом yandexAdScript.
 const yandexSDKProbe = `() => {
 	const g = window.__gtYa;
@@ -171,6 +178,9 @@ func (g *adGuard) tick() {
 	}
 	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, consentSelectors, "[окно] принял cookies")
 	r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, portalPlaySelectors, "[портал] нажал кнопку возврата в игру")
+	if strings.Contains(hostOf(r.page.MainFrame().URL()), "playgama.com") {
+		r.clickFirstVisible([]playwright.Frame{r.page.MainFrame()}, playgamaSkipSelectors, "[портал] нажал «Skip» в окне Playgama")
+	}
 
 	// Yandex Games SDK: игра просит портал показать рекламу — запоминаем rewarded (для обхода таких кнопок).
 	if v, err := r.page.MainFrame().Evaluate(yandexSDKProbe); err == nil && v != nil {
