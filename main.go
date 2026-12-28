@@ -26,7 +26,7 @@ func main() {
 	repeat := flag.Bool("repeat", true, "повторять сценарий, пока не выйдет время сессии")
 	brainDir := flag.String("brains", "brains", "папка, где бот хранит опыт по играм")
 	warp := flag.Bool("warp", false, "браузер выходит в сеть через WARP")
-	warpProxy := flag.String("warp-proxy", "socks5://127.0.0.1:40000", "адрес прокси WARP")
+	warpProxy := flag.String("warp-proxy", "socks5://127.0.0.1:40000", "адрес прокси WARP (пусто — WARP на сервере нет, галочка игнорируется)")
 	noAds := flag.Bool("no-ads", false, "блокировать рекламные сети")
 	serveAddr := flag.String("serve", "", "запустить веб-интерфейс на этом адресе, например 127.0.0.1:8090")
 	dataDir := flag.String("data", "data", "папка веб-интерфейса: комнаты, шаблоны игр, настройки")

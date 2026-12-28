@@ -616,7 +616,8 @@ func (s *server) runJob(room *Room, j *Job) {
 		cfg.Repeat = false
 	}
 	cfg.NoAds = j.NoAds
-	if j.Warp {
+	warpMissing := j.Warp && s.warpProxy == ""
+	if j.Warp && !warpMissing {
 		cfg.Proxy = s.warpProxy
 	}
 	cfg.TemplateID = j.TemplateID
@@ -634,6 +635,9 @@ func (s *server) runJob(room *Room, j *Job) {
 	lg.Printf("комната «%s»%s", room.Name, map[bool]string{true: ", шаблон «" + j.TemplateName + "»", false: ""}[j.TemplateName != ""])
 	if j.Loop {
 		lg.Printf("гоняю по кругу: круг %d", j.Round)
+	}
+	if warpMissing {
+		lg.Print("WARP на этом сервере не настроен — браузер выходит в сеть напрямую")
 	}
 	if j.SessionMax > j.SessionMin {
 		lg.Printf("длительность сессии: %d мин (случайно из %d–%d)", j.SessionPlan, j.SessionMin, j.SessionMax)
