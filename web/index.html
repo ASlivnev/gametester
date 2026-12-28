@@ -76,6 +76,15 @@
   .tpl .learn { font-size: 12px; color: #aab0c0; margin: 8px 0; }
   .tpl .learn div { margin: 2px 0; }
   h1.room { font-size: 20px; margin: 0; }
+  .sys { padding: 0 6px; font-size: 12px; color: #aab0c0; }
+  .sys .m { margin: 6px 0; }
+  .sys .lbl { display: flex; justify-content: space-between; }
+  .sys .bar { height: 6px; background: #12141a; border-radius: 3px; overflow: hidden; margin-top: 3px; }
+  .sys .bar i { display: block; height: 100%; background: #22c55e; }
+  .sys .bar i.warn { background: #eab308; } .sys .bar i.bad { background: #ef4444; }
+  .sys table { width: 100%; border-collapse: collapse; margin-top: 4px; font: 11px/1.5 ui-monospace, Menlo, monospace; }
+  .sys td { padding: 0 2px; white-space: nowrap; } .sys td.n { overflow: hidden; text-overflow: ellipsis; max-width: 90px; }
+  .sys td.r { text-align: right; } .sys .sub { color: #8a90a0; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -97,6 +106,8 @@
     <button class="ghost" id="addRoom" style="margin:8px 4px">＋ Новая комната</button>
     <h3>Игры</h3>
     <button class="navbtn" data-view="templates">🗂 Шаблоны игр</button>
+    <h3>Ресурсы сервера</h3>
+    <div id="sysBox" class="sys"><span class="muted">загрузка…</span></div>
   </nav>
   <div class="content">
     <!-- Обзор -->
@@ -531,6 +542,30 @@ $('t-save').onclick = async () => {
   } catch (e) { $('t-err').textContent = e.message; }
 };
 
+// ---------- ресурсы сервера (мини-htop) ----------
+function gb(mb) { return mb >= 1024 ? (mb / 1024).toFixed(1) + ' ГБ' : mb + ' МБ'; }
+function meter(label, pct, text) {
+  const cls = pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : '';
+  return `<div class="m"><div class="lbl"><span>${label}</span><span>${text}</span></div><div class="bar"><i class="${cls}" style="width:${Math.min(100, pct).toFixed(0)}%"></i></div></div>`;
+}
+async function refreshSystem() {
+  try {
+    const s = await api('api/system');
+    let h = meter('CPU (' + s.cores + ' ' + (s.cores === 1 ? 'ядро' : s.cores < 5 ? 'ядра' : 'ядер') + ')', s.cpu, s.cpu.toFixed(0) + '%');
+    h += meter('Память', 100 * s.memUsedMb / s.memTotalMb, gb(s.memUsedMb) + ' / ' + gb(s.memTotalMb));
+    if (s.swapTotalMb) h += meter('Подкачка', 100 * s.swapUsedMb / s.swapTotalMb, gb(s.swapUsedMb) + ' / ' + gb(s.swapTotalMb));
+    h += meter('Диск', 100 * s.diskUsedMb / s.diskTotalMb, gb(s.diskUsedMb) + ' / ' + gb(s.diskTotalMb));
+    h += `<div class="lbl"><span>Нагрузка</span><span>${s.load.map((x) => x.toFixed(2)).join(' ')}</span></div>`;
+    if (s.rooms && s.rooms.length) {
+      h += '<div class="sub">Комнаты</div><table>' + s.rooms.map((r) =>
+        `<tr><td class="n" title="${esc(r.name)}">${esc(r.name)}</td><td class="r">${r.cpu.toFixed(0)}%</td><td class="r">${gb(r.memMb)}</td></tr>`).join('') + '</table>';
+    }
+    h += '<div class="sub">Процессы</div><table>' + (s.top || []).map((p) =>
+      `<tr><td>${p.pid}</td><td class="n" title="${esc(p.name)} (${esc(p.user || '')})">${esc(p.name)}</td><td class="r">${p.cpu.toFixed(0)}%</td><td class="r">${gb(p.memMb)}</td></tr>`).join('') + '</table>';
+    $('sysBox').innerHTML = h;
+  } catch (e) { $('sysBox').innerHTML = '<span class="muted">нет данных</span>'; }
+}
+
 // ---------- запуск ----------
 async function refresh() {
   try {
@@ -549,6 +584,7 @@ async function refresh() {
   if (h.startsWith('room/') && rooms.find((r) => r.id === h.slice(5))) go('room', h.slice(5));
   else go(h === 'templates' ? 'templates' : 'overview');
   setInterval(refresh, 2000);
+  refreshSystem(); setInterval(refreshSystem, 3000);
   setInterval(() => { if (view === 'templates') loadTemplates(); }, 15000);
 })();
 </script>

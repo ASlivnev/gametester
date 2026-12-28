@@ -15,6 +15,8 @@ Go + Playwright (Chromium) + OpenCV (GoCV). Веб-панель с **комна�
   остальные ждут свободного места. Один Chromium с программным WebGL (SwiftShader) — это примерно
   ядро CPU и 0,5–0,8 ГБ памяти, поэтому N стоит подбирать под сервер.
 - **Обзор** — все комнаты карточками с живой миниатюрой экрана, статусом и прогрессом.
+- **Ресурсы сервера** (левая панель, раз в 3 с, из `/proc`): CPU, память, подкачка, диск, нагрузка; сколько ест
+  каждая комната (CPU и PSS всех её процессов — Chromium, экран, VNC); топ процессов, как в htop.
 - **Шаблоны игр** — название, ссылка, программа бота, длительность, галочки и **своё обучение бота**,
   привязанное к шаблону, а не к ссылке (одну игру на разных площадках можно вести одним шаблоном).
   Видно, чему бот научился; обучение можно сбросить. Если бот уже учился на ссылке — опыт переносится в шаблон.
@@ -156,4 +158,5 @@ DISPLAY=:99 ./gametest -url https://your-game/index.html                 # пр�
 `GET/POST /api/rooms`, `PATCH/DELETE /api/rooms/{id}`, `POST /api/rooms/{id}/runs`, `POST /api/rooms/{id}/stop`,
 `GET /api/rooms/{id}/frame` (последний кадр), `/vnc/{id}/` (noVNC комнаты);
 `GET/POST /api/templates`, `PUT/DELETE /api/templates/{id}`, `POST /api/templates/{id}/reset`;
-`GET /api/runs?room=`, `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`; `GET/PUT /api/settings`.
+`GET /api/runs?room=`, `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`; `GET/PUT /api/settings`;
+`GET /api/system` — ресурсы сервера.

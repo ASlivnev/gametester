@@ -120,6 +120,20 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 	s.loadRooms()
 	s.loadJobs()
 	go s.reaper()
+	sys := newSysMonitor(func() map[int]string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		m := map[int]string{}
+		for _, r := range s.rooms {
+			m[r.Display] = r.ID
+		}
+		return m
+	}, func(id string) string {
+		if r := s.room(id); r != nil {
+			return r.Name
+		}
+		return id
+	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +142,9 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 	})
 	mux.HandleFunc("GET /api/programs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, programs)
+	})
+	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, sys.get())
 	})
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleSettings)
