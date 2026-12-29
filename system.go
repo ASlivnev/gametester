@@ -3,7 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"log"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -50,10 +53,10 @@ type sysStats struct {
 type sysMonitor struct {
 	mu       sync.Mutex
 	stats    sysStats
-	prevCPU  [2]uint64          // total, idle
-	prevProc map[int]uint64     // pid → utime+stime (тики)
+	prevCPU  [2]uint64      // total, idle
+	prevProc map[int]uint64 // pid → utime+stime (тики)
 	prevAt   time.Time
-	users    map[string]string  // uid → имя
+	users    map[string]string     // uid → имя
 	displays func() map[int]string // номер X-экрана → id комнаты
 	roomName func(string) string
 }
@@ -331,6 +334,29 @@ func roomOf(dir string, displays map[int]string) string {
 		}
 	}
 	return ""
+}
+
+// rebootCmd — перезагрузка сервера. Сервис работает не от root, поэтому нужна строка в sudoers:
+// gametest ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
+var rebootCmd = []string{"sudo", "-n", "/usr/bin/systemctl", "reboot"}
+
+// handleReboot перезагружает сервер. Прерванные циклы после загрузки продолжит loadJobs.
+func (s *server) handleReboot(w http.ResponseWriter, r *http.Request) {
+	check := append([]string{"sudo", "-n", "-l"}, rebootCmd[2:]...)
+	if out, err := exec.Command(check[0], check[1:]...).CombinedOutput(); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "сервису не разрешена перезагрузка (нужна строка в sudoers): " + strings.TrimSpace(string(out)),
+		})
+		return
+	}
+	log.Printf("перезагрузка сервера по кнопке в панели (%s)", r.Header.Get("X-Real-IP"))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	go func() {
+		time.Sleep(time.Second) // ответ успевает уйти в браузер
+		if out, err := exec.Command(rebootCmd[0], rebootCmd[1:]...).CombinedOutput(); err != nil {
+			log.Printf("перезагрузка не удалась: %v %s", err, out)
+		}
+	}()
 }
 
 func readUsers() map[string]string {

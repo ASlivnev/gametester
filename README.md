@@ -17,6 +17,8 @@ Go + Playwright (Chromium) + OpenCV (GoCV). Веб-панель с **комна�
 - **Обзор** — все комнаты карточками с живой миниатюрой экрана, статусом и прогрессом.
 - **Ресурсы сервера** (левая панель, раз в 3 с, из `/proc`): CPU, память, подкачка, диск, нагрузка; сколько ест
   каждая комната (CPU и PSS всех её процессов — Chromium, экран, VNC); топ процессов, как в htop.
+- **Перезагрузить сервер** — кнопка под ресурсами (нужна строка в sudoers, см. установку). Циклы, прерванные
+  перезагрузкой или перезапуском сервиса, после старта сами продолжаются со следующего круга.
 - **Шаблоны игр** — название, ссылка, программа бота, длительность, галочки и **своё обучение бота**,
   привязанное к шаблону, а не к ссылке (одну игру на разных площадках можно вести одним шаблоном).
   Видно, чему бот научился; обучение можно сбросить. Если бот уже учился на ссылке — опыт переносится в шаблон.
@@ -121,6 +123,8 @@ Playwright — в `/opt/ms-playwright*`, см. переменные в юнит�
 useradd -r -d /opt/gametest/home -s /usr/sbin/nologin gametest
 mkdir -p /opt/gametest/{home,runs,data,brains} && chown -R gametest: /opt/gametest/{home,runs,data,brains}
 cp deploy/gt-web.service /etc/systemd/system/ && systemctl enable --now gt-web
+# кнопка «Перезагрузить сервер» (только эта команда):
+echo "gametest ALL=(root) NOPASSWD: /usr/bin/systemctl reboot" > /etc/sudoers.d/gametest-reboot && chmod 440 /etc/sudoers.d/gametest-reboot
 ```
 
 После правок: `go build -o gametest . && systemctl restart gt-web` (прерывает идущие прогоны).
@@ -159,4 +163,4 @@ DISPLAY=:99 ./gametest -url https://your-game/index.html                 # пр�
 `GET /api/rooms/{id}/frame` (последний кадр), `/vnc/{id}/` (noVNC комнаты);
 `GET/POST /api/templates`, `PUT/DELETE /api/templates/{id}`, `POST /api/templates/{id}/reset`;
 `GET /api/runs?room=`, `GET /api/runs/{id}`, `POST /api/runs/{id}/stop`; `GET/PUT /api/settings`;
-`GET /api/system` — ресурсы сервера.
+`GET /api/system` — ресурсы сервера; `POST /api/system/reboot` — перезагрузка.

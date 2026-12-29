@@ -146,6 +146,7 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, sys.get())
 	})
+	mux.HandleFunc("POST /api/system/reboot", s.handleReboot)
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleSettings)
 
@@ -552,6 +553,7 @@ func (s *server) handleTemplateReset(w http.ResponseWriter, r *http.Request) {
 // loadJobs подхватывает прошлые прогоны из runs/*/meta.json.
 func (s *server) loadJobs() {
 	first := s.firstRoom()
+	resume := map[string]*Job{} // id цикла → его последний прерванный круг
 	metas, _ := filepath.Glob(filepath.Join(s.runsDir, "*", "meta.json"))
 	for _, p := range metas {
 		data, err := os.ReadFile(p)
@@ -562,16 +564,50 @@ func (s *server) loadJobs() {
 		if json.Unmarshal(data, &j) != nil {
 			continue
 		}
+		if j.RoomID == "" && first != nil { // прогоны, сделанные до появления комнат
+			j.RoomID = first.ID
+		}
 		if j.active() {
 			j.Status = statusStopped
 			j.Error = "прервано перезапуском сервиса"
-		}
-		if j.RoomID == "" && first != nil { // прогоны, сделанные до появления комнат
-			j.RoomID = first.ID
+			if j.Loop && !j.stopRequested {
+				id := j.LoopID
+				if id == "" {
+					id = j.ID
+				}
+				if prev := resume[id]; prev == nil || j.Created.After(prev.Created) {
+					resume[id] = &j
+				}
+			}
 		}
 		j.Waiting = false
 		s.jobs[j.ID] = &j
 	}
+	// Циклы, прерванные перезапуском сервиса или перезагрузкой сервера, продолжаются со следующего круга.
+	for _, j := range resume {
+		room := s.room(j.RoomID)
+		if room == nil {
+			continue
+		}
+		s.save(j)
+		if n, err := s.enqueue(room, nextRound(j)); err != nil {
+			log.Printf("%s: цикл не продолжен после перезапуска: %v", j.ID, err)
+		} else {
+			log.Printf("цикл «%s» в комнате «%s» продолжен после перезапуска: %s", j.TemplateName, room.Name, n.ID)
+		}
+	}
+}
+
+// nextRound — следующий круг цикла с теми же настройками.
+func nextRound(j *Job) *Job {
+	n := *j
+	n.Round, n.Started, n.Finished, n.Error, n.SessionPlan = j.Round+1, nil, nil, "", 0
+	n.ConsoleErrors, n.LoadMs, n.AdsShown, n.AdsClosed, n.AdsStuck, n.BotActions = 0, 0, 0, 0, 0, 0
+	n.stopRequested, n.Waiting = false, false
+	if n.LoopID == "" {
+		n.LoopID = j.ID
+	}
+	return &n
 }
 
 func (s *server) save(j *Job) {
@@ -692,14 +728,7 @@ func (s *server) runJob(room *Room, j *Job) {
 		if res.Err != nil && res.LoadTime == 0 {
 			time.Sleep(time.Minute) // игра даже не загрузилась — не долбим сайт без паузы
 		}
-		n := *j
-		n.Round, n.Started, n.Finished, n.Error, n.SessionPlan = j.Round+1, nil, nil, "", 0
-		n.ConsoleErrors, n.LoadMs, n.AdsShown, n.AdsClosed, n.AdsStuck, n.BotActions = 0, 0, 0, 0, 0, 0
-		n.stopRequested = false
-		if n.LoopID == "" {
-			n.LoopID = j.ID
-		}
-		if _, err := s.enqueue(room, &n); err != nil {
+		if _, err := s.enqueue(room, nextRound(j)); err != nil {
 			log.Printf("%s: следующий круг не поставлен: %v", j.ID, err)
 		}
 	}
