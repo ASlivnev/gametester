@@ -345,7 +345,7 @@ func (s *server) handleRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	used, maxP := s.slots.state()
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP})
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP, "warp": s.warpProxy != ""})
 }
 
 func (s *server) handleRoomCreate(w http.ResponseWriter, r *http.Request) {
@@ -941,6 +941,9 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		chosen = []Proxy{p}
+	}
+	if req.Warp && s.warpProxy == "" { // WARP на сервере нет — галочка из старого шаблона ничего не значит
+		req.Warp = false
 	}
 	if len(chosen) > 0 && req.Warp {
 		httpError(w, http.StatusBadRequest, "выбери что-то одно: WARP или прокси")

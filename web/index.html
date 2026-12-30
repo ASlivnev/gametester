@@ -226,7 +226,7 @@
 const $ = (id) => document.getElementById(id);
 const statusText = { queued: 'в очереди', waiting: 'ждёт места', running: 'идёт', passed: 'ОК', errors: 'ошибки в консоли', failed: 'провал', stopped: 'остановлен', idle: 'свободна' };
 const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
-let programs = [], programNames = {}, rooms = [], templates = [], slots = { used: 0, max: 2 };
+let programs = [], programNames = {}, rooms = [], templates = [], slots = { used: 0, max: 2 }, warpOn = true;
 let view = 'overview', roomId = null, selected = null, tab = 'log', lastDetail = null, selectedWasActive = false, editingTpl = null;
 
 async function api(path, opts) {
@@ -249,7 +249,7 @@ function sessionText(j) {
 function flags(j) {
   const px = j.proxyLabel ? '🧭 ' + j.proxyLabel : j.proxyId === 'random' ? '🧭 случайный прокси' : j.proxyId === 'each' ? '🧭 по разу через каждый прокси' : '';
   const lang = j.locale === 'auto' ? '🗣 язык по стране прокси' : j.locale ? '🗣 ' + j.locale : '';
-  return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp ? '🌐 WARP' : '', px, lang, j.gameLang ? 'игра на языке: ' + j.gameLang : ''].filter(Boolean).join(' · ');
+  return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp && warpOn ? '🌐 WARP' : '', px, lang, j.gameLang ? 'игра на языке: ' + j.gameLang : ''].filter(Boolean).join(' · ');
 }
 function jobTitle(j) { return j.templateName ? '🗂 ' + j.templateName : j.url; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
@@ -272,7 +272,7 @@ function formHTML(p) {
       до <input type="number" id="${p}-sessionMax" value="60" min="1" max="480" style="width:70px"> мин</label>
     <div class="muted" style="margin:-4px 0 6px;font-size:12px">Длительность выбирается случайно в этом диапазоне — для каждого прогона и каждого круга. Одинаковые числа — ровно столько.</div>
     <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
-    <label><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
+    <label class="warpOpt" ${warpOn ? '' : 'hidden'}><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
     <div class="row" style="margin:8px 0 0">
       <select class="field psel" id="${p}-proxy" style="flex:1" title="Прокси из раздела «Прокси»"></select>
       <select class="field lsel" id="${p}-locale" style="flex:1" title="Язык браузера (navigator.language, Accept-Language) и часовой пояс"></select>
@@ -317,7 +317,7 @@ function readForm(p) {
     sessionMaxMinutes: sMax > sMin ? sMax : 0,
     keys: $(p + '-keys').value.trim(), setup,
     url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: sMin,
-    noAds: $(p + '-noAds').checked, warp: $(p + '-warp').checked, loop: $(p + '-loop').checked,
+    noAds: $(p + '-noAds').checked, warp: warpOn && $(p + '-warp').checked, loop: $(p + '-loop').checked,
     proxyId: $(p + '-proxy').value, locale: $(p + '-locale').value,
     headless: $(p + '-headless').checked, repeat: $(p + '-repeat').checked, scenario,
   };
@@ -400,6 +400,10 @@ function renderRooms() {
 async function refreshRooms() {
   const d = await api('api/rooms');
   rooms = d.rooms; slots = { used: d.slotsUsed, max: d.slotsMax };
+  if (warpOn !== (d.warp !== false)) { // на сервере без WARP галочку и значок не показываем
+    warpOn = d.warp !== false;
+    document.querySelectorAll('.warpOpt').forEach((el) => el.hidden = !warpOn);
+  }
   if ($('slotsMax').value != slots.max) $('slotsMax').value = slots.max;
   if (view === 'room' && !rooms.find((r) => r.id === roomId)) return go('overview');
   if (view === 'room') $('roomTitle').textContent = rooms.find((r) => r.id === roomId).name;
