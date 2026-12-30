@@ -141,7 +141,8 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 	} else {
 		// Свой компьютер (Windows): настоящая видеокарта, окно спрятано за краем экрана — смотрим через панель.
 		// Без отключения подсчёта перекрытия Windows считает такое окно невидимым и замораживает отрисовку.
-		args = append(args, "--window-position=-32000,-32000", "--disable-features=CalculateNativeWinOcclusion")
+		// Звук выключен: игры в комнатах не должны шуметь на компьютере (на сервере звуковой карты и так нет).
+		args = append(args, "--window-position=-32000,-32000", "--disable-features=CalculateNativeWinOcclusion", "--mute-audio")
 	}
 	var env map[string]string
 	if cfg.Display != "" { // свой экран комнаты; env у Playwright заменяет окружение целиком — копируем
