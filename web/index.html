@@ -85,6 +85,12 @@
   .sys table { width: 100%; border-collapse: collapse; margin-top: 4px; font: 11px/1.5 ui-monospace, Menlo, monospace; }
   .sys td { padding: 0 2px; white-space: nowrap; } .sys td.n { overflow: hidden; text-overflow: ellipsis; max-width: 90px; }
   .sys td.r { text-align: right; } .sys .sub { color: #8a90a0; margin-top: 10px; }
+  .ptable { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .ptable th { text-align: left; color: #8a90a0; font-weight: 600; padding: 4px 8px; border-bottom: 1px solid #2a2e37; }
+  .ptable td { padding: 5px 8px; border-bottom: 1px solid #22252d; white-space: nowrap; }
+  .ptable td.e { white-space: normal; color: #f87171; font-size: 12px; }
+  .ptable .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  .ptable button { padding: 2px 8px; }
 </style>
 </head>
 <body>
@@ -106,6 +112,7 @@
     <button class="ghost" id="addRoom" style="margin:8px 4px">＋ Новая комната</button>
     <h3>Игры</h3>
     <button class="navbtn" data-view="templates">🗂 Шаблоны игр</button>
+    <button class="navbtn" data-view="proxies">🌐 Прокси</button>
     <h3>Ресурсы сервера</h3>
     <div id="sysBox" class="sys"><span class="muted">загрузка…</span></div>
     <div class="sys"><button id="rebootBtn" class="danger" style="width:100%;margin-top:10px">⟳ Перезагрузить сервер</button></div>
@@ -189,6 +196,29 @@
       </div>
       <div class="tpls" id="tplList"></div>
     </section>
+
+    <!-- Прокси -->
+    <section id="vProxies" hidden>
+      <div class="card">
+        <h2>Добавить прокси</h2>
+        <textarea id="p-text" spellcheck="false" style="min-height:110px" placeholder="по одному на строку: ip:port:логин:пароль (можно ip:port, логин:пароль@ip:port, с http:// или socks5://)"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button id="p-add">＋ Добавить</button>
+          <button class="ghost" id="p-check">⟳ Проверить сейчас</button>
+          <span style="flex:1"></span>
+          <button class="ghost" id="p-dead">Удалить нерабочие</button>
+          <button class="ghost" id="p-all">🗑 Удалить все</button>
+        </div>
+        <div class="err" id="p-err"></div>
+        <div class="muted" id="p-status"></div>
+        <div class="muted" style="margin-top:4px;font-size:12px">Пароли хранятся только на сервере и в панель не отдаются. Проверка: внешний IP и страна через прокси, затем — открываются ли Яндекс Игры.
+          В запуске прогона прокси выбирается один раз и держится весь прогон (и весь цикл). «По разу через каждый рабочий» ставит в очередь комнаты по одному разовому прогону на каждый прокси.</div>
+      </div>
+      <div class="card">
+        <h2>Список</h2>
+        <table class="ptable" id="p-table"></table>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -216,7 +246,11 @@ function sessionText(j) {
   const range = j.sessionMinutes + '–' + j.sessionMaxMinutes;
   return j.sessionPlannedMinutes ? j.sessionPlannedMinutes + ' мин (из ' + range + ')' : range + ' мин';
 }
-function flags(j) { return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp ? '🌐 WARP' : ''].filter(Boolean).join(' · '); }
+function flags(j) {
+  const px = j.proxyLabel ? '🧭 ' + j.proxyLabel : j.proxyId === 'random' ? '🧭 случайный прокси' : j.proxyId === 'each' ? '🧭 по разу через каждый прокси' : '';
+  const lang = j.locale === 'auto' ? '🗣 язык по стране прокси' : j.locale ? '🗣 ' + j.locale : '';
+  return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp ? '🌐 WARP' : '', px, lang, j.gameLang ? 'игра на языке: ' + j.gameLang : ''].filter(Boolean).join(' · ');
+}
 function jobTitle(j) { return j.templateName ? '🗂 ' + j.templateName : j.url; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
 
@@ -239,6 +273,10 @@ function formHTML(p) {
     <div class="muted" style="margin:-4px 0 6px;font-size:12px">Длительность выбирается случайно в этом диапазоне — для каждого прогона и каждого круга. Одинаковые числа — ровно столько.</div>
     <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
     <label><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
+    <div class="row" style="margin:8px 0 0">
+      <select class="field psel" id="${p}-proxy" style="flex:1" title="Прокси из раздела «Прокси»"></select>
+      <select class="field lsel" id="${p}-locale" style="flex:1" title="Язык браузера (navigator.language, Accept-Language) и часовой пояс"></select>
+    </div>
     <label><input type="checkbox" id="${p}-loop"> 🔁 Гонять по кругу (только без рекламы)</label>
     <label><input type="checkbox" id="${p}-headless"> Без окна (headless)</label>
     <details>
@@ -280,6 +318,7 @@ function readForm(p) {
     keys: $(p + '-keys').value.trim(), setup,
     url: $(p + '-url').value.trim(), program: prog ? prog.value : 'player', sessionMinutes: sMin,
     noAds: $(p + '-noAds').checked, warp: $(p + '-warp').checked, loop: $(p + '-loop').checked,
+    proxyId: $(p + '-proxy').value, locale: $(p + '-locale').value,
     headless: $(p + '-headless').checked, repeat: $(p + '-repeat').checked, scenario,
   };
 }
@@ -293,6 +332,8 @@ function fillForm(p, t) {
   $(p + '-scenario').value = t.scenario ? JSON.stringify(t.scenario, null, 2) : '';
   $(p + '-keys').value = t.keys || '';
   $(p + '-setup').value = t.setup ? JSON.stringify(t.setup, null, 2) : '';
+  $(p + '-proxy').dataset.want = t.proxyId || ''; $(p + '-locale').dataset.want = t.locale || '';
+  fillProxySelects();
   painters[p]();
 }
 
@@ -300,10 +341,11 @@ function fillForm(p, t) {
 function go(v, id) {
   view = v; roomId = id || null;
   location.hash = v === 'room' ? 'room/' + id : v;
-  $('vOverview').hidden = v !== 'overview'; $('vRoom').hidden = v !== 'room'; $('vTemplates').hidden = v !== 'templates';
+  $('vOverview').hidden = v !== 'overview'; $('vRoom').hidden = v !== 'room'; $('vTemplates').hidden = v !== 'templates'; $('vProxies').hidden = v !== 'proxies';
   document.querySelectorAll('.navbtn').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (v === 'room') openRoom(id);
   if (v === 'templates') loadTemplates();
+  if (v === 'proxies') loadProxies();
   renderRooms();
 }
 document.querySelectorAll('.navbtn').forEach((b) => b.onclick = () => go(b.dataset.view));
@@ -413,6 +455,7 @@ $('r-start').onclick = async () => {
     const body = readForm('r'); body.templateId = $('r-tpl').value;
     const j = await post('api/rooms/' + roomId + '/runs', body);
     selected = j.id; refresh();
+    if (j.batch > 1) $('r-err').textContent = `Поставлено ${j.batch} разовых прогонов — по одному на каждый рабочий прокси, идут по очереди.`;
   } catch (e) { $('r-err').textContent = e.message; }
 };
 $('r-saveNew').onclick = async () => {
@@ -457,7 +500,7 @@ async function refreshDetail() {
   $('detail').hidden = false;
   badge($('dStatus'), j.waiting ? 'waiting' : j.status);
   $('dUrl').href = j.url; $('dUrl').textContent = jobTitle(j);
-  $('dStop').hidden = !(active(j.status) || d.chainActive);
+  $('dStop').hidden = !(active(j.status) || d.chainActive || d.loopPaused);
   $('dStop').textContent = j.loop ? '■ Остановить цикл' : '■ Стоп';
   $('dMeta').textContent = [
     'запуск ' + fmtTime(j.created), flags(j), j.status === 'running' ? progress(j) : '',
@@ -468,7 +511,7 @@ async function refreshDetail() {
     j.botActions ? 'действий бота: ' + j.botActions : '', j.headless ? 'headless' : '',
     j.scenario ? 'свой сценарий: ' + j.scenario.length + ' шагов' : 'программа: ' + (programNames[j.program] || ''),
   ].filter(Boolean).join(' · ');
-  $('dError').textContent = j.error || '';
+  $('dError').textContent = (j.error || '') + (d.loopPaused ? ' — следующий круг через минуту' : '');
   const pre = $('dLog'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
   pre.textContent = (tab === 'log' ? d.log : d.console) || '—';
   if (atBottom) pre.scrollTop = pre.scrollHeight;
@@ -543,6 +586,72 @@ $('t-save').onclick = async () => {
   } catch (e) { $('t-err').textContent = e.message; }
 };
 
+// ---------- прокси ----------
+let proxies = [], locales = [];
+function fillProxySelects() {
+  const ok = proxies.filter((x) => x.ok).length;
+  document.querySelectorAll('select.psel').forEach((sel) => {
+    const want = sel.dataset.want !== undefined ? sel.dataset.want : sel.value; delete sel.dataset.want;
+    sel.innerHTML = '';
+    sel.append(new Option('— без прокси —', ''));
+    sel.append(new Option(`🎲 случайный рабочий (один на весь прогон / цикл), рабочих: ${ok}`, 'random'));
+    sel.append(new Option(`🔂 по разу через каждый рабочий — ${ok} разовых прогонов`, 'each'));
+    for (const x of proxies) sel.append(new Option(`${x.ok ? '✅' : x.checked ? '❌' : '⏳'} ${x.host}:${x.port}${x.countryCode ? ' — ' + x.countryCode + (x.city ? ', ' + x.city : '') : ''}`, x.id));
+    if (want && ![...sel.options].some((o) => o.value === want)) sel.append(new Option('(прокси удалён из списка)', want));
+    sel.value = want;
+  });
+  document.querySelectorAll('select.lsel').forEach((sel) => {
+    const want = sel.dataset.want !== undefined ? sel.dataset.want : sel.value; delete sel.dataset.want;
+    if (sel.options.length !== locales.length + 2) {
+      sel.innerHTML = '';
+      sel.append(new Option('🗣 язык браузера — как у сервера', ''));
+      sel.append(new Option('🗣 по стране прокси', 'auto'));
+      for (const l of locales) sel.append(new Option('🗣 ' + l.code + ' — ' + l.name, l.code));
+    }
+    sel.value = want;
+  });
+}
+function ago(t) {
+  const s = Math.round((Date.now() - new Date(t)) / 1000);
+  return s < 60 ? s + ' с назад' : s < 3600 ? Math.round(s / 60) + ' мин назад' : fmtTime(t);
+}
+async function loadProxies() {
+  const d = await api('api/proxies');
+  proxies = d.proxies || []; locales = d.locales || [];
+  fillProxySelects();
+  if (view !== 'proxies') return;
+  const ok = proxies.filter((x) => x.ok).length;
+  $('p-status').textContent = `Всего ${proxies.length}, рабочих ${ok}. Проверка каждые ${Math.round(d.everySec / 60)} мин` +
+    (d.checking ? ' — идёт проверка…' : new Date(d.lastRun).getFullYear() > 2000 ? ', последняя ' + ago(d.lastRun) : '');
+  const t = $('p-table');
+  if (!proxies.length) { t.innerHTML = '<tr><td class="muted">Список пуст — добавь прокси выше</td></tr>'; return; }
+  t.innerHTML = '<tr><th></th><th>Адрес</th><th>Тип</th><th>Страна</th><th>Внешний IP</th><th>Задержка</th><th>Яндекс Игры</th><th>Проверен</th><th></th><th></th></tr>' +
+    proxies.map((x) => `<tr>
+      <td><span class="dot ${x.ok ? 'running' : x.checked ? '' : 'queued'}" style="${!x.ok && x.checked ? 'background:#ef4444' : ''}"></span></td>
+      <td class="mono">${esc(x.host)}:${x.port}${x.user ? ' <span class="muted">(' + esc(x.user) + ')</span>' : ''}</td>
+      <td>${esc(x.proto || '—')}</td>
+      <td>${x.countryCode ? esc(x.countryCode + ' · ' + x.country + (x.city ? ', ' + x.city : '')) : '—'}</td>
+      <td class="mono">${esc(x.ip || '—')}</td>
+      <td>${x.ok ? x.latencyMs + ' мс' : '—'}</td>
+      <td>${x.ok ? (x.yandex ? '✅ открываются' : '❌ не открываются') : '—'}</td>
+      <td class="muted">${x.checked ? ago(x.checked) : 'ещё нет'}</td>
+      <td class="e">${x.ok ? '' : esc(x.error || '')}</td>
+      <td><button class="ghost" data-del="${x.id}">✕</button></td></tr>`).join('');
+  t.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { await api('api/proxies/' + b.dataset.del, { method: 'DELETE' }); loadProxies(); });
+}
+$('p-add').onclick = async () => {
+  $('p-err').textContent = '';
+  try {
+    const r = await post('api/proxies', { text: $('p-text').value });
+    $('p-err').textContent = `Добавлено: ${r.added}` + (r.bad && r.bad.length ? `. Не разобрал ${r.bad.length} строк: ${r.bad.slice(0, 3).join(' | ')}` : '') + (r.added ? '. Проверка уже идёт.' : '');
+    if (r.added) $('p-text').value = '';
+    loadProxies();
+  } catch (e) { $('p-err').textContent = e.message; }
+};
+$('p-check').onclick = async () => { await post('api/proxies/check'); setTimeout(loadProxies, 500); };
+$('p-dead').onclick = async () => { if (confirm('Удалить все прокси, которые не прошли проверку?')) { await api('api/proxies/dead', { method: 'DELETE' }); loadProxies(); } };
+$('p-all').onclick = async () => { if (confirm('Удалить весь список прокси?')) { await api('api/proxies/all', { method: 'DELETE' }); loadProxies(); } };
+
 // ---------- ресурсы сервера (мини-htop) ----------
 function gb(mb) { return mb >= 1024 ? (mb / 1024).toFixed(1) + ' ГБ' : mb + ' МБ'; }
 function meter(label, pct, text) {
@@ -595,14 +704,16 @@ async function refresh() {
   programs.forEach((p) => programNames[p.id] = p.name);
   $('r-form').innerHTML = formHTML('r'); painters.r = setupForm('r');
   $('t-form').innerHTML = formHTML('t'); painters.t = setupForm('t');
+  await loadProxies().catch(() => {});
   await refreshRooms();
   await loadTemplates();
   const h = location.hash.slice(1);
   if (h.startsWith('room/') && rooms.find((r) => r.id === h.slice(5))) go('room', h.slice(5));
-  else go(h === 'templates' ? 'templates' : 'overview');
+  else go(h === 'templates' || h === 'proxies' ? h : 'overview');
   setInterval(refresh, 2000);
   refreshSystem(); setInterval(refreshSystem, 3000);
   setInterval(() => { if (view === 'templates') loadTemplates(); }, 15000);
+  setInterval(() => loadProxies().catch(() => {}), 5000);
 })();
 </script>
 </body>

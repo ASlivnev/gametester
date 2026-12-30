@@ -24,6 +24,8 @@ type GameTemplate struct {
 	SessionMax int       `json:"sessionMaxMinutes,omitempty"` // >sessionMinutes — длительность случайная в диапазоне
 	NoAds      bool      `json:"noAds"`
 	Warp       bool      `json:"warp"`
+	ProxyID    string    `json:"proxyId,omitempty"` // id прокси, «random» или «each»
+	Locale     string    `json:"locale,omitempty"`  // язык браузера или «auto»
 	Loop       bool      `json:"loop"`
 	Headless   bool      `json:"headless"`
 	Repeat     bool      `json:"repeat"`

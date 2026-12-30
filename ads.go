@@ -43,10 +43,13 @@ var portalAdCloseSelectors = []string{
 }
 
 // Кнопки запуска / возврата в игру на страницах порталов (только верхняя страница):
-// карточка Яндекс Игр «Играть»; окно Playgama «We skipped the ad this time — Continue playing»,
+// карточка Яндекс Игр «Играть» (на языке браузера: при проверке локализации портал переводится —
+// «Ойнау», «Play», «Oyna»…; только точное совпадение, чтобы не задеть «Отключить рекламу» на любом языке;
+// без апострофов и кавычек — с суффиксом « >> visible=true» они ломают разбор селектора целиком);
+// окно Playgama «We skipped the ad this time — Continue playing»,
 // которое появляется, когда реклама не загрузилась (в том числе в режиме «Без рекламы»).
 var portalPlaySelectors = []string{
-	`role=button[name=/^Играть$/]`,
+	`role=button[name=/^\s*(Играть|Ойнау|Play|Play now|Oyna|Oyna!|Грати|Гуляць|Oʻynash|Spielen|Jouer|Jugar|Gioca|Jogar|Graj|Spelen|العب|खेलें|プレイ|开始游戏|玩)\s*$/i]`,
 	`role=button[name=/^\s*(Continue playing|Keep playing|Back to game|Продолжить игру|Вернуться к игре)\s*$/i]`,
 	`text=/^\s*(Continue playing|Keep playing|Back to game|Продолжить игру|Вернуться к игре)\s*$/i`,
 }

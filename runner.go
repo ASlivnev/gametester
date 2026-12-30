@@ -32,12 +32,17 @@ type Config struct {
 	BrainDir    string        // где бот хранит опыт по играм
 	Program     Program       // как играет бот
 	Proxy       string        // прокси браузера, например socks5://127.0.0.1:40000 (WARP); пусто — напрямую
-	NoAds       bool          // блокировать рекламные сети: реклама не грузится, игра получает failed
-	Display     string        // X-экран для браузера (":101"); пусто — из окружения
-	Live        *liveFrame    // сюда пишется последний кадр игры (миниатюры комнат)
-	TemplateID  string        // шаблон игры: опыт бота берётся из шаблона, а не по ссылке
-	Setup       []Step        // подготовка: до ожидания игры (меню на HTML, выбор управления, «Начать»)
-	Keys        []string      // клавиши игры (имена Playwright); пусто — стандартный набор бота
+	ProxyUser   string        // логин и пароль прокси из списка
+	ProxyPass   string
+	ListProxy   bool       // прокси из списка: в отчёт пишем язык, который увидела игра
+	Locale      string     // язык браузера (navigator.language, Accept-Language): ru-RU, en-US…; пусто — как у сервера
+	Timezone    string     // часовой пояс браузера: Europe/Moscow…; пусто — как у сервера
+	NoAds       bool       // блокировать рекламные сети: реклама не грузится, игра получает failed
+	Display     string     // X-экран для браузера (":101"); пусто — из окружения
+	Live        *liveFrame // сюда пишется последний кадр игры (миниатюры комнат)
+	TemplateID  string     // шаблон игры: опыт бота берётся из шаблона, а не по ссылке
+	Setup       []Step     // подготовка: до ожидания игры (меню на HTML, выбор управления, «Начать»)
+	Keys        []string   // клавиши игры (имена Playwright); пусто — стандартный набор бота
 }
 
 // normalizeKeys превращает «W A S D Space ArrowUp 1» в имена клавиш Playwright: KeyW … Space ArrowUp Digit1.
@@ -79,6 +84,7 @@ type Result struct {
 	AdsClosed     int
 	AdsStuck      int
 	BotActions    int
+	GameLang      string // язык, который увидела игра
 }
 
 // Step — один шаг сценария. Координаты x/y — доли от размера canvas (0..1).
@@ -120,7 +126,14 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 	var proxy *playwright.Proxy
 	if cfg.Proxy != "" {
 		proxy = &playwright.Proxy{Server: cfg.Proxy}
+		if cfg.ProxyUser != "" {
+			proxy.Username, proxy.Password = playwright.String(cfg.ProxyUser), playwright.String(cfg.ProxyPass)
+		}
 		lg.Printf("браузер выходит в сеть через прокси %s", cfg.Proxy)
+	}
+	var args []string
+	if cfg.Locale != "" {
+		args = append(args, "--lang="+cfg.Locale) // язык интерфейса Chromium — как у жителя страны
 	}
 	var env map[string]string
 	if cfg.Display != "" { // свой экран комнаты; env у Playwright заменяет окружение целиком — копируем
@@ -136,7 +149,7 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		Headless: playwright.Bool(cfg.Headless),
 		Proxy:    proxy,
 		Env:      env,
-		Args: []string{
+		Args: append(args,
 			// На VDS нет GPU — WebGL рендерится программно через SwiftShader.
 			"--use-angle=swiftshader",
 			"--enable-unsafe-swiftshader",
@@ -148,7 +161,7 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 			"--disable-backgrounding-occluded-windows",
 			"--window-position=0,0",
 			fmt.Sprintf("--window-size=%d,%d", cfg.Width, cfg.Height+100),
-		},
+		),
 	})
 	if err != nil {
 		res.Err = fmt.Errorf("запуск Chromium: %w", err)
@@ -176,9 +189,16 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		browser.Close()
 	}()
 
-	page, err := browser.NewPage(playwright.BrowserNewPageOptions{
+	pageOpts := playwright.BrowserNewPageOptions{
 		Viewport: &playwright.Size{Width: cfg.Width, Height: cfg.Height},
-	})
+	}
+	if cfg.Locale != "" {
+		pageOpts.Locale = playwright.String(cfg.Locale)
+	}
+	if cfg.Timezone != "" {
+		pageOpts.TimezoneId = playwright.String(cfg.Timezone)
+	}
+	page, err := browser.NewPage(pageOpts)
 	if err != nil {
 		res.Err = err
 		return
@@ -228,7 +248,12 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		bp = templateBrainPath(cfg.BrainDir, cfg.TemplateID, cfg.Program.ID)
 	}
 	r := &runner{page: page, dir: cfg.Dir, lg: lg, url: cfg.URL, brainPath: bp, viewW: cfg.Width, viewH: cfg.Height, prog: cfg.Program, live: cfg.Live}
-	if err := page.AddInitScript(playwright.Script{Content: playwright.String(noScrollKeysScript + "\n" + gameReadyHookScript + "\n" + yandexAdScript + "\n" + yandexAdStateScript)}); err != nil {
+	langCheck := cfg.Locale != "" || cfg.ListProxy
+	initScript := noScrollKeysScript + "\n" + gameReadyHookScript + "\n" + yandexAdScript + "\n" + yandexAdStateScript
+	if langCheck {
+		initScript += "\n" + yandexLangScript
+	}
+	if err := page.AddInitScript(playwright.Script{Content: playwright.String(initScript)}); err != nil {
 		lg.Printf("не удалось подключить служебные скрипты: %v", err)
 	}
 	var adsBlocked atomic.Int32
@@ -295,6 +320,9 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 	}
 	res.LoadTime = time.Since(start)
 	lg.Printf("игра загружена за %s", res.LoadTime.Round(time.Millisecond))
+	if langCheck {
+		res.GameLang = r.reportLang()
+	}
 	if f := r.gameFrame(); f != nil {
 		errs.setGameHost(hostOf(f.URL()))
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -48,9 +49,13 @@ type Job struct {
 	Repeat        bool       `json:"repeat"`
 	NoAds         bool       `json:"noAds"`
 	Warp          bool       `json:"warp"`
-	Loop          bool       `json:"loop"`             // после окончания сразу запустить следующий круг
-	Round         int        `json:"round"`            // номер круга
-	LoopID        string     `json:"loopId,omitempty"` // id первого круга — общий для всего цикла
+	ProxyID       string     `json:"proxyId,omitempty"`    // прокси из списка (фиксирован на весь цикл)
+	ProxyLabel    string     `json:"proxyLabel,omitempty"` // «ip:port (RU, Moscow)» — для панели
+	Locale        string     `json:"locale,omitempty"`     // язык браузера: ru-RU, en-US…; «auto» — по стране прокси
+	GameLang      string     `json:"gameLang,omitempty"`   // язык, который увидела игра (Yandex SDK / lang страницы)
+	Loop          bool       `json:"loop"`                 // после окончания сразу запустить следующий круг
+	Round         int        `json:"round"`                // номер круга
+	LoopID        string     `json:"loopId,omitempty"`     // id первого круга — общий для всего цикла
 	Status        string     `json:"status"`
 	Waiting       bool       `json:"waiting,omitempty"` // в очереди, ждёт свободного места (лимит одновременных комнат)
 	Error         string     `json:"error,omitempty"`
@@ -94,7 +99,10 @@ type server struct {
 	settings settings
 
 	slots     *slots
+	paused    map[string]string // id цикла → комната: цикл в паузе между кругами (после незагрузившейся игры)
+	pauseStop map[string]bool   // id цикла → «Стоп» нажат во время паузы
 	games     *gameStore
+	proxies   *proxyStore
 	runsDir   string
 	dataDir   string
 	warpProxy string
@@ -108,9 +116,10 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 		}
 	}
 	s := &server{
-		jobs: map[string]*Job{}, rooms: map[string]*Room{},
+		jobs: map[string]*Job{}, rooms: map[string]*Room{}, paused: map[string]string{}, pauseStop: map[string]bool{},
 		runsDir: runsDir, dataDir: dataDir, warpProxy: warpProxy, base: base,
-		games: newGameStore(filepath.Join(dataDir, "games.json"), base.BrainDir),
+		games:   newGameStore(filepath.Join(dataDir, "games.json"), base.BrainDir),
+		proxies: newProxyStore(filepath.Join(dataDir, "proxies.json")),
 	}
 	s.settings.MaxParallel = maxParallel
 	if data, err := os.ReadFile(filepath.Join(dataDir, "settings.json")); err == nil {
@@ -147,6 +156,10 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 		writeJSON(w, http.StatusOK, sys.get())
 	})
 	mux.HandleFunc("POST /api/system/reboot", s.handleReboot)
+	mux.HandleFunc("GET /api/proxies", s.handleProxies)
+	mux.HandleFunc("POST /api/proxies", s.handleProxyAdd)
+	mux.HandleFunc("POST /api/proxies/check", s.handleProxyCheck)
+	mux.HandleFunc("DELETE /api/proxies/{id}", s.handleProxyDelete)
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handleSettings)
 
@@ -370,6 +383,11 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 
 // stopRoomJobsLocked останавливает идущий прогон комнаты и очищает её очередь (циклы тоже).
 func (s *server) stopRoomJobsLocked(roomID string) []*Job {
+	for id, rid := range s.paused { // циклы в паузе между кругами
+		if rid == roomID {
+			s.pauseStop[id] = true
+		}
+	}
 	var changed []*Job
 	for _, j := range s.jobs {
 		if j.RoomID == roomID && j.active() && j.stop != nil && !j.stopRequested {
@@ -553,7 +571,8 @@ func (s *server) handleTemplateReset(w http.ResponseWriter, r *http.Request) {
 // loadJobs подхватывает прошлые прогоны из runs/*/meta.json.
 func (s *server) loadJobs() {
 	first := s.firstRoom()
-	resume := map[string]*Job{} // id цикла → его последний прерванный круг
+	latest := map[string]*Job{} // id цикла → его последний круг (любой статус)
+	interrupted := map[*Job]bool{}
 	metas, _ := filepath.Glob(filepath.Join(s.runsDir, "*", "meta.json"))
 	for _, p := range metas {
 		data, err := os.ReadFile(p)
@@ -567,29 +586,36 @@ func (s *server) loadJobs() {
 		if j.RoomID == "" && first != nil { // прогоны, сделанные до появления комнат
 			j.RoomID = first.ID
 		}
+		jp := &j
 		if j.active() {
 			j.Status = statusStopped
 			j.Error = "прервано перезапуском сервиса"
-			if j.Loop && !j.stopRequested {
-				id := j.LoopID
-				if id == "" {
-					id = j.ID
-				}
-				if prev := resume[id]; prev == nil || j.Created.After(prev.Created) {
-					resume[id] = &j
-				}
+			interrupted[jp] = true
+		}
+		if j.Loop {
+			id := cmp.Or(j.LoopID, j.ID)
+			if prev := latest[id]; prev == nil || j.Created.After(prev.Created) {
+				latest[id] = jp
 			}
 		}
 		j.Waiting = false
-		s.jobs[j.ID] = &j
+		s.jobs[j.ID] = jp
 	}
-	// Циклы, прерванные перезапуском сервиса или перезагрузкой сервера, продолжаются со следующего круга.
-	for _, j := range resume {
+	for j := range interrupted {
+		s.save(j) // иначе при следующем старте он снова считался бы идущим
+	}
+	// Циклы, прерванные перезапуском сервиса или перезагрузкой сервера, продолжаются со следующего круга —
+	// если прерван последний круг цикла или перезапуск пришёлся на паузу между кругами (последний круг
+	// завершился сам недавно: сам по себе цикл не кончается, только «Стопом»).
+	for _, j := range latest {
+		inPause := j.Status != statusStopped && j.Finished != nil && time.Since(*j.Finished) < 10*time.Minute
+		if !interrupted[j] && !inPause {
+			continue
+		}
 		room := s.room(j.RoomID)
 		if room == nil {
 			continue
 		}
-		s.save(j)
 		if n, err := s.enqueue(room, nextRound(j)); err != nil {
 			log.Printf("%s: цикл не продолжен после перезапуска: %v", j.ID, err)
 		} else {
@@ -603,6 +629,7 @@ func nextRound(j *Job) *Job {
 	n := *j
 	n.Round, n.Started, n.Finished, n.Error, n.SessionPlan = j.Round+1, nil, nil, "", 0
 	n.ConsoleErrors, n.LoadMs, n.AdsShown, n.AdsClosed, n.AdsStuck, n.BotActions = 0, 0, 0, 0, 0, 0
+	n.GameLang = ""
 	n.stopRequested, n.Waiting = false, false
 	if n.LoopID == "" {
 		n.LoopID = j.ID
@@ -673,13 +700,40 @@ func (s *server) runJob(room *Room, j *Job) {
 	if j.Warp && !warpMissing {
 		cfg.Proxy = s.warpProxy
 	}
+	var proxyNote string
+	var prepErr error
+	if j.ProxyID != "" {
+		if p, ok := s.proxies.get(j.ProxyID); !ok {
+			prepErr = fmt.Errorf("прокси %s удалён из списка", j.ProxyLabel)
+		} else if server, err := browserProxy(p); err != nil {
+			prepErr = err
+		} else {
+			cfg.Proxy, cfg.ProxyUser, cfg.ProxyPass, cfg.Timezone, cfg.ListProxy = server, p.User, p.Pass, p.Timezone, true
+			proxyNote = fmt.Sprintf("прокси %s, внешний IP %s", p.Label(), p.IP)
+			if !p.OK {
+				proxyNote += " — при последней проверке НЕ работал: " + p.Error
+			}
+			if j.Locale == "auto" {
+				cfg.Locale = countryLocale[p.CC]
+				if cfg.Locale == "" {
+					cfg.Locale = "en-US"
+				}
+			}
+		}
+	}
+	if j.Locale != "" && j.Locale != "auto" {
+		cfg.Locale = j.Locale
+		if cfg.Timezone == "" {
+			cfg.Timezone = localeTZ(j.Locale)
+		}
+	}
 	cfg.TemplateID = j.TemplateID
 	cfg.Live = room.live
 	cfg.Setup = j.Setup
 	cfg.Keys = normalizeKeys(j.Keys)
 
-	var res Result
-	if !j.Headless {
+	res := Result{Err: prepErr}
+	if !j.Headless && res.Err == nil {
 		if err := room.disp.ensure(); err != nil {
 			res.Err = fmt.Errorf("экран комнаты не поднялся: %w", err)
 		}
@@ -691,6 +745,12 @@ func (s *server) runJob(room *Room, j *Job) {
 	}
 	if warpMissing {
 		lg.Print("WARP на этом сервере не настроен — браузер выходит в сеть напрямую")
+	}
+	if proxyNote != "" {
+		lg.Print(proxyNote)
+	}
+	if cfg.Locale != "" {
+		lg.Printf("язык браузера %s, часовой пояс %s", cfg.Locale, cmp.Or(cfg.Timezone, "сервера"))
 	}
 	if j.SessionMax > j.SessionMin {
 		lg.Printf("длительность сессии: %d мин (случайно из %d–%d)", j.SessionPlan, j.SessionMin, j.SessionMax)
@@ -709,6 +769,7 @@ func (s *server) runJob(room *Room, j *Job) {
 	j.ConsoleErrors = res.ConsoleErrors
 	j.LoadMs = res.LoadTime.Milliseconds()
 	j.AdsShown, j.AdsClosed, j.AdsStuck, j.BotActions = res.AdsShown, res.AdsClosed, res.AdsStuck, res.BotActions
+	j.GameLang = res.GameLang
 	switch {
 	case res.Stopped:
 		j.Status = statusStopped
@@ -726,7 +787,23 @@ func (s *server) runJob(room *Room, j *Job) {
 
 	if next { // «гонять по кругу»: тот же прогон заново, пока не нажали «Стоп»
 		if res.Err != nil && res.LoadTime == 0 {
-			time.Sleep(time.Minute) // игра даже не загрузилась — не долбим сайт без паузы
+			// Игра даже не загрузилась — не долбим сайт без паузы. «Стоп» во время паузы отменяет следующий круг.
+			loopID := cmp.Or(j.LoopID, j.ID)
+			s.mu.Lock()
+			s.paused[loopID] = room.ID
+			s.mu.Unlock()
+			time.Sleep(time.Minute)
+			s.mu.Lock()
+			cancelled := s.pauseStop[loopID]
+			delete(s.paused, loopID)
+			delete(s.pauseStop, loopID)
+			_, roomAlive = s.rooms[room.ID]
+			s.mu.Unlock()
+			if cancelled || !roomAlive {
+				log.Printf("%s: цикл остановлен во время паузы между кругами", j.ID)
+				s.prune()
+				return
+			}
 		}
 		if _, err := s.enqueue(room, nextRound(j)); err != nil {
 			log.Printf("%s: следующий круг не поставлен: %v", j.ID, err)
@@ -773,6 +850,8 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Repeat     *bool           `json:"repeat"`            // по умолчанию true
 		NoAds      bool            `json:"noAds"`
 		Warp       bool            `json:"warp"`
+		ProxyID    string          `json:"proxyId"` // id из списка, «random» — случайный рабочий, «each» — по разу через каждый рабочий
+		Locale     string          `json:"locale"`  // ru-RU, en-US… или «auto» — по стране прокси
 		Loop       bool            `json:"loop"`
 		TemplateID string          `json:"templateId"`
 	}
@@ -826,17 +905,90 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		tplName = t.Name
 	}
-
-	j, err := s.enqueue(room, &Job{
-		URL: u.String(), Scenario: steps, Setup: setup, Keys: strings.TrimSpace(req.Keys), Headless: req.Headless, Program: programByID(req.Program).ID,
-		SessionMin: sessionMin, SessionMax: req.SessionMax, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
-		TemplateID: req.TemplateID, TemplateName: tplName,
-	})
-	if err != nil {
-		httpError(w, http.StatusServiceUnavailable, "%v", err)
+	if req.Locale == "auto" && req.ProxyID == "" {
+		httpError(w, http.StatusBadRequest, "язык «по стране прокси» — только вместе с прокси")
 		return
 	}
-	writeJSON(w, http.StatusCreated, j)
+	if req.Locale != "" && req.Locale != "auto" && localeTZ(req.Locale) == "" {
+		httpError(w, http.StatusBadRequest, "неизвестный язык браузера %s", req.Locale)
+		return
+	}
+	// Прокси выбирается один раз при запуске: цикл весь идёт через один и тот же прокси.
+	var chosen []Proxy
+	switch req.ProxyID {
+	case "":
+	case "random":
+		p, ok := s.proxies.random()
+		if !ok {
+			httpError(w, http.StatusBadRequest, "нет рабочих прокси — проверь список в разделе «Прокси»")
+			return
+		}
+		chosen = []Proxy{p}
+	case "each":
+		if req.Loop {
+			httpError(w, http.StatusBadRequest, "«по разу через каждый прокси» — разовая проверка, без «гонять по кругу»")
+			return
+		}
+		chosen = s.proxies.working()
+		if len(chosen) == 0 {
+			httpError(w, http.StatusBadRequest, "нет рабочих прокси — проверь список в разделе «Прокси»")
+			return
+		}
+	default:
+		p, ok := s.proxies.get(req.ProxyID)
+		if !ok {
+			httpError(w, http.StatusBadRequest, "прокси не найден в списке")
+			return
+		}
+		chosen = []Proxy{p}
+	}
+	if len(chosen) > 0 && req.Warp {
+		httpError(w, http.StatusBadRequest, "выбери что-то одно: WARP или прокси")
+		return
+	}
+	for _, p := range chosen {
+		if _, err := browserProxy(p); err != nil {
+			httpError(w, http.StatusBadRequest, "%s: %v", p.addr(), err)
+			return
+		}
+	}
+
+	mk := func(p *Proxy) *Job {
+		j := &Job{
+			URL: u.String(), Scenario: steps, Setup: setup, Keys: strings.TrimSpace(req.Keys), Headless: req.Headless, Program: programByID(req.Program).ID,
+			SessionMin: sessionMin, SessionMax: req.SessionMax, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
+			TemplateID: req.TemplateID, TemplateName: tplName, Locale: req.Locale,
+		}
+		if p != nil {
+			j.ProxyID, j.ProxyLabel = p.ID, p.Label()
+		}
+		return j
+	}
+	if len(chosen) == 0 {
+		chosen = []Proxy{{}}
+	}
+	var first *Job
+	for i := range chosen {
+		var p *Proxy
+		if chosen[i].ID != "" {
+			p = &chosen[i]
+		}
+		j, err := s.enqueue(room, mk(p))
+		if err != nil {
+			if first == nil {
+				httpError(w, http.StatusServiceUnavailable, "%v", err)
+				return
+			}
+			break
+		}
+		if first == nil {
+			first = j
+		}
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		*Job
+		Batch int `json:"batch"` // сколько прогонов поставлено (для «по разу через каждый прокси»)
+	}{first, len(chosen)})
 }
 
 // enqueue ставит прогон в очередь комнаты: назначает id, создаёт папку, сохраняет meta.json.
@@ -901,12 +1053,14 @@ func (s *server) handleGet(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	j, ok := s.jobs[id]
 	var c Job
-	chain := ""
+	chain, paused := "", false
 	if ok {
 		c = *j
 		if a := s.chainActive(j); a != nil {
 			chain = a.ID
 		}
+		_, paused = s.paused[cmp.Or(j.LoopID, j.ID)]
+		paused = paused && j.Loop && !s.pauseStop[cmp.Or(j.LoopID, j.ID)]
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -924,7 +1078,8 @@ func (s *server) handleGet(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(shots)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job":         c,
-		"chainActive": chain, // идущий круг того же цикла (для кнопки «Остановить цикл»)
+		"chainActive": chain,  // идущий круг того же цикла (для кнопки «Остановить цикл»)
+		"loopPaused":  paused, // цикл ждёт минуту перед следующим кругом
 		"screenshots": shots,
 		"log":         tail(filepath.Join(dir, "run.log"), 64<<10),
 		"console":     tail(filepath.Join(dir, "console.log"), 64<<10),
@@ -960,6 +1115,8 @@ func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
 	if ok && !j.active() {
 		if a := s.chainActive(j); a != nil {
 			j = a
+		} else if _, p := s.paused[cmp.Or(j.LoopID, j.ID)]; p && j.Loop {
+			s.pauseStop[cmp.Or(j.LoopID, j.ID)] = true // цикл в паузе между кругами
 		}
 	}
 	// у прогонов, загруженных с диска, канала нет — они уже завершены
