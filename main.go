@@ -1,4 +1,5 @@
-// gametest — автотест Unity WebGL-сборок: Playwright (Chromium) + OpenCV (GoCV).
+// gametest — автотест браузерных игр: Playwright (Chromium) + зрение бота на чистом Go.
+// Собирается и работает на Linux (сервер, виртуальные экраны комнат) и Windows (свой компьютер).
 //
 //	gametest -url https://example.com/game/ -scenario scenarios/smoke.json -out runs
 //	gametest -serve 127.0.0.1:8090 -out runs     # веб-интерфейс
@@ -10,7 +11,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
+
+	"github.com/mxschmitt/playwright-go"
 )
 
 func main() {
@@ -18,7 +22,7 @@ func main() {
 	scenarioPath := flag.String("scenario", "", "свой JSON-сценарий вместо программы")
 	programID := flag.String("program", "player", "программа бота: player, explorer, adcheck, watcher")
 	outDir := flag.String("out", "runs", "папка для результатов")
-	headless := flag.Bool("headless", false, "без окна (по умолчанию окно на DISPLAY, видно в noVNC)")
+	headless := flag.Bool("headless", false, "без окна (по умолчанию окно: на Linux — на DISPLAY, видно в noVNC; на Windows — за краем экрана)")
 	width := flag.Int("w", 1280, "ширина окна")
 	height := flag.Int("h", 720, "высота окна")
 	loadTimeout := flag.Duration("load-timeout", 90*time.Second, "сколько ждать загрузки Unity")
@@ -26,12 +30,25 @@ func main() {
 	repeat := flag.Bool("repeat", true, "повторять сценарий, пока не выйдет время сессии")
 	brainDir := flag.String("brains", "brains", "папка, где бот хранит опыт по играм")
 	warp := flag.Bool("warp", false, "браузер выходит в сеть через WARP")
-	warpProxy := flag.String("warp-proxy", "socks5://127.0.0.1:40000", "адрес прокси WARP (пусто — WARP на сервере нет, галочка игнорируется)")
+	defaultWarp := "socks5://127.0.0.1:40000" // warp-cli в режиме proxy на Linux-сервере
+	if runtime.GOOS != "linux" {
+		defaultWarp = "" // на своём компьютере WARP-прокси обычно нет — галочку не показываем
+	}
+	warpProxy := flag.String("warp-proxy", defaultWarp, "адрес прокси WARP (пусто — WARP нет, галочка скрыта и игнорируется)")
 	noAds := flag.Bool("no-ads", false, "блокировать рекламные сети")
 	serveAddr := flag.String("serve", "", "запустить веб-интерфейс на этом адресе, например 127.0.0.1:8090")
 	dataDir := flag.String("data", "data", "папка веб-интерфейса: комнаты, шаблоны игр, настройки")
 	maxParallel := flag.Int("parallel", 2, "сколько комнат могут играть одновременно (по умолчанию; меняется в интерфейсе)")
 	flag.Parse()
+
+	if runtime.GOOS != "linux" && os.Getenv("PLAYWRIGHT_DRIVER_PATH") == "" {
+		// На своём компьютере драйвер Playwright и Chromium ставятся сами при первом запуске (уже стоят — пропускается).
+		// На Linux-сервере они ставятся заранее (см. README), у сервиса нет прав писать в /opt.
+		log.Print("проверяю драйвер Playwright и Chromium (первый запуск скачивает ~150 МБ)…")
+		if err := playwright.Install(&playwright.RunOptions{Browsers: []string{"chromium"}}); err != nil {
+			log.Fatalf("установка Playwright: %v", err)
+		}
+	}
 
 	base := Config{
 		Headless:    *headless,

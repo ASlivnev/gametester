@@ -55,6 +55,7 @@
   .runs .meta { grid-column: 2; color: #8a90a0; font-size: 12px; }
   .screen { position: relative; width: 100%; aspect-ratio: 1280 / 820; background: #000; border-radius: 6px; overflow: hidden; }
   .screen iframe { width: 100%; height: 100%; border: 0; }
+  .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
   pre { background: #12141a; border: 1px solid #2a2e37; border-radius: 6px; padding: 10px; margin: 0; max-height: 300px; overflow: auto; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
   .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
   .shots a { color: #aab0c0; font-size: 12px; text-decoration: none; }
@@ -114,7 +115,7 @@
     <h3>Игры</h3>
     <button class="navbtn" data-view="templates">🗂 Шаблоны игр</button>
     <button class="navbtn" data-view="proxies">🌐 Прокси</button>
-    <h3>Ресурсы сервера</h3>
+    <h3 id="sysTitle">Ресурсы сервера</h3>
     <div id="sysBox" class="sys"><span class="muted">загрузка…</span></div>
     <div class="sys"><button id="rebootBtn" class="danger" style="width:100%;margin-top:10px">⟳ Перезагрузить сервер</button></div>
   </nav>
@@ -156,8 +157,8 @@
         <div>
           <div class="card">
             <h2>Экран комнаты (живой)</h2>
-            <div class="screen"><iframe id="vnc" title="Экран"></iframe></div>
-            <div class="muted" style="margin-top:6px">Мышью и клавиатурой можно играть вручную. Headless-прогоны тут не видны.</div>
+            <div class="screen"><iframe id="vnc" title="Экран"></iframe><img id="liveImg" alt="" hidden></div>
+            <div class="muted" style="margin-top:6px" id="screenHint">Мышью и клавиатурой можно играть вручную. Headless-прогоны тут не видны.</div>
           </div>
           <div class="card" id="detail" hidden>
             <h2>Результат</h2>
@@ -227,7 +228,7 @@
 const $ = (id) => document.getElementById(id);
 const statusText = { queued: 'в очереди', waiting: 'ждёт места', running: 'идёт', passed: 'ОК', errors: 'ошибки в консоли', failed: 'провал', stopped: 'остановлен', idle: 'свободна' };
 const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
-let programs = [], programNames = {}, rooms = [], templates = [], slots = { used: 0, max: 2 }, warpOn = true;
+let programs = [], programNames = {}, rooms = [], templates = [], slots = { used: 0, max: 2 }, warpOn = true, vncOn = true;
 let view = 'overview', roomId = null, selected = null, tab = 'log', lastDetail = null, selectedWasActive = false, editingTpl = null;
 
 async function api(path, opts) {
@@ -401,7 +402,7 @@ function renderRooms() {
 }
 async function refreshRooms() {
   const d = await api('api/rooms');
-  rooms = d.rooms; slots = { used: d.slotsUsed, max: d.slotsMax };
+  rooms = d.rooms; slots = { used: d.slotsUsed, max: d.slotsMax }; vncOn = d.vnc !== false;
   if (warpOn !== (d.warp !== false)) { // на сервере без WARP галочку и значок не показываем
     warpOn = d.warp !== false;
     document.querySelectorAll('.warpOpt').forEach((el) => el.hidden = !warpOn);
@@ -433,16 +434,39 @@ $('roomDelete').onclick = async () => {
 for (let i = 1; i <= 8; i++) $('slotsMax').append(new Option(i, i));
 $('slotsMax').onchange = async () => {
   const n = +$('slotsMax').value;
-  if (n > 2 && !confirm(`На сервере 2 ядра и рядом работает Akinator. ${n} игр одновременно — это сильное падение FPS у всех и риск нехватки памяти. Точно?`)) { $('slotsMax').value = slots.max; return; }
+  if (n > 2 && !confirm(`${n} игр одновременно: каждой нужно около ядра процессора и 0,5–1 ГБ памяти. Если ресурсов не хватит, FPS упадёт у всех. Точно?`)) { $('slotsMax').value = slots.max; return; }
   await post('api/settings', { maxParallel: n }, 'PUT'); refreshRooms();
 };
 
 // ---------- комната ----------
 function openRoom(id) {
   selected = null; lastDetail = null; selectedWasActive = false; $('detail').hidden = true; $('runs').innerHTML = '<li class="muted">Пока пусто</li>';
-  $('vnc').src = 'vnc/' + id + '/vnc_lite.html?scale=true&path=' + encodeURIComponent(base.slice(1) + 'vnc/' + id + '/websockify');
+  startLive(id);
   $('r-err').textContent = '';
   refresh();
+}
+// Живой экран: на Linux — noVNC виртуального экрана комнаты (можно играть вручную);
+// без виртуальных экранов (Windows) — трансляция кадров из браузера комнаты, только просмотр.
+let liveTimer = null;
+function startLive(id) {
+  clearInterval(liveTimer); liveTimer = null;
+  const fr = $('vnc'), img = $('liveImg');
+  fr.hidden = !vncOn; img.hidden = vncOn;
+  $('screenHint').textContent = vncOn ? 'Мышью и клавиатурой можно играть вручную. Headless-прогоны тут не видны.'
+    : 'Трансляция из браузера комнаты (только просмотр). Окно браузера спрятано за краем экрана.';
+  if (vncOn) { fr.src = 'vnc/' + id + '/vnc_lite.html?scale=true&path=' + encodeURIComponent(base.slice(1) + 'vnc/' + id + '/websockify'); return; }
+  fr.src = 'about:blank'; img.removeAttribute('src');
+  let busy = false;
+  const tick = () => {
+    if (view !== 'room' || roomId !== id) { clearInterval(liveTimer); return; }
+    if (busy || document.hidden) return;
+    busy = true;
+    const n = new Image();
+    n.onload = () => { img.src = n.src; busy = false; };
+    n.onerror = () => { busy = false; };
+    n.src = 'api/rooms/' + id + '/frame?t=' + Date.now();
+  };
+  tick(); liveTimer = setInterval(tick, 400);
 }
 function tplOptions(sel, current) {
   sel.innerHTML = '';
@@ -671,7 +695,9 @@ async function refreshSystem() {
     h += meter('Память', 100 * s.memUsedMb / s.memTotalMb, gb(s.memUsedMb) + ' / ' + gb(s.memTotalMb));
     if (s.swapTotalMb) h += meter('Подкачка', 100 * s.swapUsedMb / s.swapTotalMb, gb(s.swapUsedMb) + ' / ' + gb(s.swapTotalMb));
     h += meter('Диск', 100 * s.diskUsedMb / s.diskTotalMb, gb(s.diskUsedMb) + ' / ' + gb(s.diskTotalMb));
-    h += `<div class="lbl"><span>Нагрузка</span><span>${s.load.map((x) => x.toFixed(2)).join(' ')}</span></div>`;
+    if (s.hasLoad) h += `<div class="lbl"><span>Нагрузка</span><span>${s.load.map((x) => x.toFixed(2)).join(' ')}</span></div>`;
+    $('sysTitle').textContent = s.os === 'linux' ? 'Ресурсы сервера' : 'Ресурсы компьютера';
+    $('rebootBtn').hidden = !s.canReboot;
     if (s.rooms && s.rooms.length) {
       h += '<div class="sub">Комнаты</div><table>' + s.rooms.map((r) =>
         `<tr><td class="n" title="${esc(r.name)}">${esc(r.name)}</td><td class="r">${r.cpu.toFixed(0)}%</td><td class="r">${gb(r.memMb)}</td></tr>`).join('') + '</table>';

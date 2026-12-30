@@ -1,6 +1,7 @@
 # gametester — автотесты браузерных игр (Unity WebGL / HTML5)
 
-Go + Playwright (Chromium) + OpenCV (GoCV). Веб-панель с **комнатами**: в каждой комнате бот играет
+Go + Playwright (Chromium), зрение бота — на чистом Go (без OpenCV и cgo). Работает на **Linux** (сервер)
+и **Windows** (свой компьютер). Веб-панель с **комнатами**: в каждой комнате бот играет
 в игру часовыми сессиями, закрывает рекламу, учится на своих действиях; можно параллельно гонять много игр,
 вести **шаблоны игр** со своим обучением бота и смотреть любую комнату вживую.
 
@@ -52,7 +53,7 @@ Go + Playwright (Chromium) + OpenCV (GoCV). Веб-панель с **комна�
 
 Описаны в `programs.go`. Свой JSON-сценарий (в форме запуска) заменяет программу.
 
-**Как бот учится** (`autoplay.go`, только OpenCV-эвристики): находит на кадре кнопки и плитки (контуры),
+**Как бот учится** (`autoplay.go`, эвристики компьютерного зрения из `vision.go`): находит на кадре кнопки и плитки (контуры),
 пробует клики по ним и по сетке 12×8, клавиши, удержания клавиш (гонки) и свайпы. После действия сравнивает
 кадры: изменился ли экран сверх фоновой анимации, открылся ли новый экран. Полезные действия выбираются чаще,
 бесполезные на этом экране — реже; застрял — больше случайного (но не того, что уже доказало вред).
@@ -113,17 +114,23 @@ Go + Playwright (Chromium) + OpenCV (GoCV). Веб-панель с **комна�
 - Клавиши прокрутки страницы отключены (иначе портал прокручивается и игра уезжает), фокус возвращается игре.
 - Кадры — из CDP-трансляции экрана (`screencast.go`): без мигания окна и быстро; скриншоты — `.jpg`.
 - Ошибки консоли считаются только с домена игры; в `console.log` пишется всё, с источником.
+- Зрение (`vision.go`) повторяет прежние алгоритмы OpenCV: JPEG декодируется с восстановлением цвета как в libjpeg
+  (fancy upsampling 4:2:0), серый BT.601, уменьшение INTER_AREA, Гаусс 5×5, Canny 40/120, внешние контуры,
+  TM_CCOEFF_NORMED (пирамида: грубо на уменьшенных копиях, точно — вокруг лучших мест). Сверено с OpenCV на 300
+  реальных кадрах: отпечатки экранов совпадают (обучение ботов не сбрасывается), кнопки — 98,6%.
+- Что зависит от ОС: `display_linux.go` / `display_other.go` (экраны комнат), `system_linux.go` /
+  `system_windows.go` / `system_other.go` (ресурсы и перезагрузка).
 
 ## Установка (Ubuntu)
 
 ```bash
-apt install xvfb x11vnc novnc websockify libopencv-dev pkg-config build-essential fonts-noto-color-emoji golang
+apt install xvfb x11vnc novnc websockify fonts-noto-color-emoji golang
 git clone https://github.com/ASlivnev/gametester /opt/gametest && cd /opt/gametest
 go build -o gametest .
 go run github.com/mxschmitt/playwright-go/cmd/playwright install --with-deps chromium
 ```
 
-GoCV `v0.38` рассчитан на OpenCV 4.10 (`pkg-config --modversion opencv4`).
+Сборка не требует cgo: бинарник для сервера можно собрать где угодно — `GOOS=linux GOARCH=amd64 go build -o gametest .`
 
 Сервис — `deploy/gt-web.service` (пользователь `gametest`, слушает только `127.0.0.1:8090`; браузеры и драйвер
 Playwright — в `/opt/ms-playwright*`, см. переменные в юните). Снаружи — через nginx с паролем:
@@ -137,7 +144,25 @@ cp deploy/gt-web.service /etc/systemd/system/ && systemctl enable --now gt-web
 echo "gametest ALL=(root) NOPASSWD: /usr/bin/systemctl reboot" > /etc/sudoers.d/gametest-reboot && chmod 440 /etc/sudoers.d/gametest-reboot
 ```
 
-После правок: `go build -o gametest . && systemctl restart gt-web` (прерывает идущие прогоны).
+После правок: `go build -o gametest . && systemctl restart gt-web` (идущие циклы после перезапуска продолжатся сами).
+
+## Запуск на Windows
+
+Нужен только [Go](https://go.dev/dl/) (1.25+) и git. Ни gcc, ни OpenCV не нужны.
+
+```bat
+git clone https://github.com/ASlivnev/gametester && cd gametester
+go build -o gametest.exe .
+gametest.exe -serve 127.0.0.1:8090
+```
+
+При первом запуске программа сама скачает драйвер Playwright и Chromium (~150 МБ). Панель — http://127.0.0.1:8090/.
+Отличия от сервера:
+- виртуальных экранов нет: браузер открывается окном **за краем экрана** (чтобы не мешало), а «живой экран»
+  в панели — трансляция кадров из браузера (только смотреть, мышью в игру не поиграть);
+- WebGL рисует настоящая видеокарта (на сервере — программно, SwiftShader);
+- WARP по умолчанию выключен (галочки нет), кнопки «Перезагрузить сервер» нет; в «Ресурсах компьютера» —
+  CPU, память, файл подкачки, диск и топ процессов (без разбивки по комнатам).
 
 ## Запуск из консоли (без панели)
 

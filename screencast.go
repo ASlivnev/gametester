@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -9,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/mxschmitt/playwright-go"
-	"gocv.io/x/gocv"
 )
 
 // Кадры для бота и скриншотов берутся из CDP-трансляции экрана (Page.startScreencast):
@@ -61,20 +61,18 @@ func (r *runner) frameShot(box *playwright.Rect) (*shot, error) {
 	if frame == nil {
 		return nil, fmt.Errorf("ещё нет кадров трансляции")
 	}
-	img, err := gocv.IMDecode(frame, gocv.IMReadColor)
+	img, _, err := image.Decode(bytes.NewReader(frame))
 	if err != nil {
 		return nil, err
 	}
-	defer img.Close()
-	scale := float64(img.Cols()) / float64(r.viewW) // кадр может быть в другом масштабе, чем CSS-пиксели
+	b := img.Bounds()
+	scale := float64(b.Dx()) / float64(r.viewW) // кадр может быть в другом масштабе, чем CSS-пиксели
 	rect := image.Rect(int(box.X*scale), int(box.Y*scale), int((box.X+box.Width)*scale), int((box.Y+box.Height)*scale)).
-		Intersect(image.Rect(0, 0, img.Cols(), img.Rows()))
+		Add(b.Min).Intersect(b)
 	if rect.Dx() < 50 || rect.Dy() < 50 {
 		return nil, fmt.Errorf("игра вне экрана")
 	}
-	region := img.Region(rect)
-	defer region.Close()
-	return newShot(region), nil
+	return shotOf(img, rect)
 }
 
 // saveFrame сохраняет последний кадр трансляции как скриншот. false — кадров нет.

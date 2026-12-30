@@ -345,7 +345,7 @@ func (s *server) handleRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	used, maxP := s.slots.state()
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP, "warp": s.warpProxy != ""})
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP, "warp": s.warpProxy != "", "vnc": virtualDisplay})
 }
 
 func (s *server) handleRoomCreate(w http.ResponseWriter, r *http.Request) {
@@ -464,7 +464,7 @@ func (s *server) handleRoomFrame(w http.ResponseWriter, r *http.Request) {
 // handleVNC — живой экран комнаты: noVNC и websocket к её x11vnc. Экран поднимается по требованию.
 func (s *server) handleVNC(w http.ResponseWriter, r *http.Request) {
 	room := s.room(r.PathValue("id"))
-	if room == nil {
+	if room == nil || !virtualDisplay { // без виртуальных экранов панель показывает трансляцию кадров
 		http.NotFound(w, r)
 		return
 	}

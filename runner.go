@@ -135,6 +135,14 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 	if cfg.Locale != "" {
 		args = append(args, "--lang="+cfg.Locale) // язык интерфейса Chromium — как у жителя страны
 	}
+	if virtualDisplay {
+		// На VDS нет GPU — WebGL рендерится программно через SwiftShader. Окно — на экране комнаты (Xvfb).
+		args = append(args, "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-position=0,0")
+	} else {
+		// Свой компьютер (Windows): настоящая видеокарта, окно спрятано за краем экрана — смотрим через панель.
+		// Без отключения подсчёта перекрытия Windows считает такое окно невидимым и замораживает отрисовку.
+		args = append(args, "--window-position=-32000,-32000", "--disable-features=CalculateNativeWinOcclusion")
+	}
 	var env map[string]string
 	if cfg.Display != "" { // свой экран комнаты; env у Playwright заменяет окружение целиком — копируем
 		env = map[string]string{}
@@ -150,16 +158,12 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 		Proxy:    proxy,
 		Env:      env,
 		Args: append(args,
-			// На VDS нет GPU — WebGL рендерится программно через SwiftShader.
-			"--use-angle=swiftshader",
-			"--enable-unsafe-swiftshader",
 			"--ignore-gpu-blocklist",
 			"--autoplay-policy=no-user-gesture-required",
 			// Чтобы за час сессии вкладку не притормозили как фоновую.
 			"--disable-background-timer-throttling",
 			"--disable-renderer-backgrounding",
 			"--disable-backgrounding-occluded-windows",
-			"--window-position=0,0",
 			fmt.Sprintf("--window-size=%d,%d", cfg.Width, cfg.Height+100),
 		),
 	})
