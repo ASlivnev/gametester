@@ -153,10 +153,12 @@ echo "gametest ALL=(root) NOPASSWD: /usr/bin/systemctl reboot" > /etc/sudoers.d/
 ```bat
 git clone https://github.com/ASlivnev/gametester && cd gametester
 go build -o gametest.exe .
-gametest.exe -serve 127.0.0.1:8090
+gametest.exe
 ```
 
-При первом запуске программа сама скачает драйвер Playwright и Chromium (~150 МБ). Панель — http://127.0.0.1:8090/.
+Без параметров (или двойным кликом по `gametest.exe`) поднимается панель на http://127.0.0.1:8090/ и открывается
+в браузере; другой адрес — `-serve 127.0.0.1:9000`. При первом запуске программа сама скачает драйвер Playwright
+и Chromium (~150 МБ; нужен доступ к nodejs.org, registry.npmjs.org, cdn.playwright.dev).
 Отличия от сервера:
 - виртуальных экранов нет: браузер открывается окном **за краем экрана** (чтобы не мешало), а «живой экран»
   в панели — трансляция кадров из браузера (только смотреть, мышью в игру не поиграть);

@@ -10,6 +10,7 @@ import (
 	"flag"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -59,6 +60,22 @@ func removeBrokenDrivers() {
 	}
 }
 
+// openBrowser открывает ссылку в браузере по умолчанию (Windows, macOS).
+func openBrowser(u string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	case "darwin":
+		cmd = exec.Command("open", u)
+	default:
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("не удалось открыть браузер: %v — откройте %s вручную", err, u)
+	}
+}
+
 func main() {
 	url := flag.String("url", "", "адрес WebGL-сборки")
 	scenarioPath := flag.String("scenario", "", "свой JSON-сценарий вместо программы")
@@ -101,13 +118,20 @@ func main() {
 		BrainDir:    *brainDir,
 	}
 
+	if *serveAddr == "" && *url == "" {
+		if runtime.GOOS == "linux" { // на сервере запуск всегда с явными флагами (systemd)
+			flag.Usage()
+			os.Exit(2)
+		}
+		// Свой компьютер: запуск без параметров (двойной клик, go run ./) — панель и браузер с ней.
+		*serveAddr = "127.0.0.1:8090"
+		go func() {
+			time.Sleep(2 * time.Second)
+			openBrowser("http://" + *serveAddr + "/")
+		}()
+	}
 	if *serveAddr != "" {
 		log.Fatal(serve(*serveAddr, *outDir, *dataDir, *warpProxy, *maxParallel, base))
-	}
-
-	if *url == "" {
-		flag.Usage()
-		os.Exit(2)
 	}
 	cfg := base
 	cfg.URL = *url
