@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -107,6 +108,33 @@ type server struct {
 	dataDir   string
 	warpProxy string
 	base      Config
+
+	warpMu    sync.Mutex
+	warpOK    bool
+	warpCheck time.Time
+}
+
+// warpUp — запущен ли WARP-прокси (слушает ли его порт). Проверка — подключением, ответ кешируется на 15 с;
+// fresh — проверить заново (перед запуском прогона). Без адреса (-warp-proxy "") WARP выключен совсем.
+func (s *server) warpUp(fresh bool) bool {
+	if s.warpProxy == "" {
+		return false
+	}
+	s.warpMu.Lock()
+	defer s.warpMu.Unlock()
+	if !fresh && time.Since(s.warpCheck) < 15*time.Second {
+		return s.warpOK
+	}
+	host := s.warpProxy
+	if u, err := url.Parse(s.warpProxy); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	c, err := net.DialTimeout("tcp", host, 500*time.Millisecond)
+	if err == nil {
+		c.Close()
+	}
+	s.warpOK, s.warpCheck = err == nil, time.Now()
+	return s.warpOK
 }
 
 func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Config) error {
@@ -345,7 +373,7 @@ func (s *server) handleRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	used, maxP := s.slots.state()
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP, "warp": s.warpProxy != "", "vnc": virtualDisplay})
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": out, "slotsUsed": used, "slotsMax": maxP, "warp": s.warpUp(false), "vnc": virtualDisplay})
 }
 
 func (s *server) handleRoomCreate(w http.ResponseWriter, r *http.Request) {
@@ -696,7 +724,7 @@ func (s *server) runJob(room *Room, j *Job) {
 		cfg.Repeat = false
 	}
 	cfg.NoAds = j.NoAds
-	warpMissing := j.Warp && s.warpProxy == ""
+	warpMissing := j.Warp && !s.warpUp(true)
 	if j.Warp && !warpMissing {
 		cfg.Proxy = s.warpProxy
 	}
@@ -744,7 +772,11 @@ func (s *server) runJob(room *Room, j *Job) {
 		lg.Printf("гоняю по кругу: круг %d", j.Round)
 	}
 	if warpMissing {
-		lg.Print("WARP на этом сервере не настроен — браузер выходит в сеть напрямую")
+		if s.warpProxy == "" {
+			lg.Print("WARP на этом сервере не настроен — браузер выходит в сеть напрямую")
+		} else {
+			lg.Printf("WARP не запущен (нет прокси %s) — браузер выходит в сеть напрямую", s.warpProxy)
+		}
 	}
 	if proxyNote != "" {
 		lg.Print(proxyNote)
@@ -942,7 +974,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		chosen = []Proxy{p}
 	}
-	if req.Warp && s.warpProxy == "" { // WARP на сервере нет — галочка из старого шаблона ничего не значит
+	if req.Warp && !s.warpUp(false) { // WARP не запущен — галочка из старого шаблона ничего не значит
 		req.Warp = false
 	}
 	if len(chosen) > 0 && req.Warp {

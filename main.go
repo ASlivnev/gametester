@@ -30,11 +30,9 @@ func main() {
 	repeat := flag.Bool("repeat", true, "повторять сценарий, пока не выйдет время сессии")
 	brainDir := flag.String("brains", "brains", "папка, где бот хранит опыт по играм")
 	warp := flag.Bool("warp", false, "браузер выходит в сеть через WARP")
-	defaultWarp := "socks5://127.0.0.1:40000" // warp-cli в режиме proxy на Linux-сервере
-	if runtime.GOOS != "linux" {
-		defaultWarp = "" // на своём компьютере WARP-прокси обычно нет — галочку не показываем
-	}
-	warpProxy := flag.String("warp-proxy", defaultWarp, "адрес прокси WARP (пусто — WARP нет, галочка скрыта и игнорируется)")
+	// WARP в режиме proxy (warp-cli mode proxy, port 40000) — на Linux-сервере и на Windows одинаково.
+	// Галочка в панели видна, только пока прокси реально слушает порт.
+	warpProxy := flag.String("warp-proxy", "socks5://127.0.0.1:40000", "адрес прокси WARP (пусто — WARP выключен совсем)")
 	noAds := flag.Bool("no-ads", false, "блокировать рекламные сети")
 	serveAddr := flag.String("serve", "", "запустить веб-интерфейс на этом адресе, например 127.0.0.1:8090")
 	dataDir := flag.String("data", "data", "папка веб-интерфейса: комнаты, шаблоны игр, настройки")
