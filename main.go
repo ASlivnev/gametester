@@ -17,6 +17,48 @@ import (
 	"github.com/mxschmitt/playwright-go"
 )
 
+// installPlaywright ставит драйвер Playwright и Chromium (на своём компьютере). Недокачанный драйвер
+// (папка есть, а node или cli.js нет — например, оборвалась загрузка) playwright-go сам не чинит:
+// такие папки удаляем перед установкой. При сетевой ошибке — ещё две попытки.
+func installPlaywright() error {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		removeBrokenDrivers()
+		if err = playwright.Install(&playwright.RunOptions{Browsers: []string{"chromium"}}); err == nil {
+			return nil
+		}
+		log.Printf("попытка %d не удалась: %v", attempt, err)
+		time.Sleep(3 * time.Second)
+	}
+	removeBrokenDrivers()
+	return err
+}
+
+// playwrightDriverVersion — версия драйвера, которую ставит playwright-go из go.mod (v0.6401.0 → 1.64.1).
+// Чиним только её: рядом могут лежать драйверы других версий от других проектов.
+const playwrightDriverVersion = "1.64.1"
+
+func removeBrokenDrivers() {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(cache, "ms-playwright-go", playwrightDriverVersion)
+	if _, err := os.Stat(dir); err != nil {
+		return // ещё не ставился
+	}
+	node := filepath.Join(dir, "node")
+	if runtime.GOOS == "windows" {
+		node += ".exe"
+	}
+	_, errNode := os.Stat(node)
+	_, errCLI := os.Stat(filepath.Join(dir, "package", "cli.js"))
+	if errNode != nil || errCLI != nil {
+		log.Printf("удаляю недокачанный драйвер Playwright: %s", dir)
+		os.RemoveAll(dir)
+	}
+}
+
 func main() {
 	url := flag.String("url", "", "адрес WebGL-сборки")
 	scenarioPath := flag.String("scenario", "", "свой JSON-сценарий вместо программы")
@@ -43,8 +85,9 @@ func main() {
 		// На своём компьютере драйвер Playwright и Chromium ставятся сами при первом запуске (уже стоят — пропускается).
 		// На Linux-сервере они ставятся заранее (см. README), у сервиса нет прав писать в /opt.
 		log.Print("проверяю драйвер Playwright и Chromium (первый запуск скачивает ~150 МБ)…")
-		if err := playwright.Install(&playwright.RunOptions{Browsers: []string{"chromium"}}); err != nil {
-			log.Fatalf("установка Playwright: %v", err)
+		if err := installPlaywright(); err != nil {
+			log.Fatalf("установка Playwright: %v\n\nНужен доступ к nodejs.org, registry.npmjs.org и cdn.playwright.dev"+
+				" (проверьте интернет, VPN, антивирус). Повторный запуск продолжит с начала — недокачанное удаляется само.", err)
 		}
 	}
 
