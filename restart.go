@@ -41,6 +41,18 @@ func (s *server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// loopActive — у цикла уже есть идущий или ждущий круг.
+func (s *server) loopActive(loopID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.jobs {
+		if o.Loop && o.active() && o.LoopID == loopID {
+			return true
+		}
+	}
+	return false
+}
+
 // restartFile — что продолжить после перезапуска: id прогонов, которые шли или ждали в очереди.
 const restartFile = "restart.json"
 
@@ -140,7 +152,9 @@ func (s *server) resumeAfterRestart() {
 		}
 		n := nextRound(j)
 		if j.Loop {
-			if loops[n.LoopID] { // от одного цикла — один следующий круг
+			// От одного цикла — один следующий круг. Цикл мог уже продолжиться обычным путём: если его круг
+			// не успел закрыть браузер до выхода, он остался «идёт» и его подхватило продолжение после сбоя.
+			if loops[n.LoopID] || s.loopActive(n.LoopID) {
 				continue
 			}
 			loops[n.LoopID] = true
