@@ -114,6 +114,10 @@ type server struct {
 	warpMu    sync.Mutex
 	warpOK    bool
 	warpCheck time.Time
+
+	listenAddr string       // адрес панели (-serve)
+	creds      *authCreds   // логин и пароль панели, если она видна в сети (nil — вход не нужен)
+	srv        *http.Server // для перезапуска приложения
 }
 
 // warpUp — запущен ли WARP-прокси (слушает ли его порт). Проверка — подключением, ответ кешируется на 15 с;
@@ -186,6 +190,8 @@ func serve(addr, runsDir, dataDir, warpProxy, authSpec string, maxParallel int, 
 		writeJSON(w, http.StatusOK, sys.get())
 	})
 	mux.HandleFunc("POST /api/system/reboot", s.handleReboot)
+	mux.HandleFunc("POST /api/app/restart", s.handleRestart)
+	mux.HandleFunc("GET /api/network", s.handleNetwork)
 	mux.HandleFunc("GET /api/proxies", s.handleProxies)
 	mux.HandleFunc("POST /api/proxies", s.handleProxyAdd)
 	mux.HandleFunc("POST /api/proxies/check", s.handleProxyCheck)
@@ -214,15 +220,21 @@ func serve(addr, runsDir, dataDir, warpProxy, authSpec string, maxParallel int, 
 	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStop)
 	mux.Handle("GET /files/", http.StripPrefix("/files/", http.FileServer(http.Dir(runsDir))))
 
-	handler, err := withAuth(addr, dataDir, authSpec, mux)
+	handler, creds, err := withAuth(addr, dataDir, authSpec, mux)
 	if err != nil {
 		return err
 	}
+	s.listenAddr, s.creds = addr, creds
 	ln, err := net.Listen("tcp", addr)
+	for i := 0; err != nil && os.Getenv("GT_RESTARTED") != "" && i < 20; i++ {
+		time.Sleep(500 * time.Millisecond) // после перезапуска кнопкой старый процесс может ещё держать порт
+		ln, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		return err
 	}
 	srv := &http.Server{Handler: handler}
+	s.srv = srv
 	// 0.0.0.0 — это только IPv4, а «localhost» в браузере на Windows часто сначала идёт на IPv6 (::1).
 	// Дополнительно слушаем [::1] — тоже только этот компьютер, в сеть ничего лишнего не открывается.
 	if host, port, _ := net.SplitHostPort(addr); host == "0.0.0.0" {
@@ -231,7 +243,10 @@ func serve(addr, runsDir, dataDir, warpProxy, authSpec string, maxParallel int, 
 		}
 	}
 	log.Printf("веб-интерфейс на http://%s, одновременно играют до %d комнат", addr, s.settings.MaxParallel)
-	return srv.Serve(ln)
+	if err := srv.Serve(ln); err != http.ErrServerClosed {
+		return err
+	}
+	select {} // сервер закрыт перезапуском кнопкой — процесс завершит restart()
 }
 
 // ---------- комнаты ----------
@@ -668,6 +683,7 @@ func (s *server) loadJobs() {
 			log.Printf("цикл «%s» в комнате «%s» продолжен после перезапуска: %s", j.TemplateName, room.Name, n.ID)
 		}
 	}
+	s.resumeAfterRestart() // перезапуск кнопкой: прогоны остановлены аккуратно, список — в data/restart.json
 }
 
 // nextRound — следующий круг цикла с теми же настройками.

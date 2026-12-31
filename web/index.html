@@ -10,6 +10,9 @@
   header { padding: 10px 20px; border-bottom: 1px solid #2a2e37; display: flex; align-items: center; gap: 14px; }
   header h1 { font-size: 18px; margin: 0; }
   header h1 a { color: inherit; text-decoration: none; } header h1 a:hover { color: #93b4ff; }
+  .netbox { color: #aab0c0; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .netbox a { color: #93b4ff; font-family: ui-monospace, Menlo, monospace; }
+  .netbox button { padding: 2px 8px; font-size: 12px; }
   header small { color: #8a90a0; }
   #slotsBox { margin-left: auto; color: #aab0c0; display: flex; align-items: center; gap: 8px; }
   #slotsBox select { background: #12141a; color: #e3e5ea; border: 1px solid #343946; border-radius: 6px; padding: 4px; }
@@ -98,7 +101,8 @@
 <body>
 <header>
   <h1><a href="#overview" id="logo" title="Обзор всех комнат">🎮 Game Tester</a></h1>
-  <small>комнаты · шаблоны игр · Playwright + OpenCV</small>
+  <small>комнаты · шаблоны игр · Playwright</small>
+  <span id="netBox" class="netbox" hidden></span>
   <div id="slotsBox">
     <span id="slotsText"></span>
     <span>одновременно до</span>
@@ -117,7 +121,10 @@
     <button class="navbtn" data-view="proxies">🌐 Прокси</button>
     <h3 id="sysTitle">Ресурсы сервера</h3>
     <div id="sysBox" class="sys"><span class="muted">загрузка…</span></div>
-    <div class="sys"><button id="rebootBtn" class="danger" style="width:100%;margin-top:10px">⟳ Перезагрузить сервер</button></div>
+    <div class="sys">
+      <button id="restartBtn" class="ghost" style="width:100%;margin-top:10px">↻ Перезапустить приложение</button>
+      <button id="rebootBtn" class="danger" style="width:100%;margin-top:8px">⟳ Перезагрузить сервер</button>
+    </div>
   </nav>
   <div class="content">
     <!-- Обзор -->
@@ -710,6 +717,37 @@ async function refreshSystem() {
   } catch (e) { $('sysBox').innerHTML = '<span class="muted">нет данных</span>'; }
 }
 
+// Адрес для подключения с других устройств (телефон, MacBook): показываем, если панель открыта в домашнюю сеть.
+async function refreshNetwork() {
+  try {
+    const n = await api('api/network');
+    const box = $('netBox');
+    if (!n.lan || !n.lan.length) { box.hidden = true; return; }
+    const login = n.user ? ` · логин <b>${esc(n.user)}</b>` + (n.pass ? `, пароль <b>${esc(n.pass)}</b>` : '') : '';
+    box.innerHTML = 'Доступ по сети: ' + n.lan.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`).join(', ') + login +
+      ` <button class="ghost" id="netCopy" title="Скопировать адрес">⧉</button>`;
+    $('netCopy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(n.lan[0]);
+    box.hidden = false;
+  } catch (e) { $('netBox').hidden = true; }
+}
+
+// Перезапуск приложения: прогоны останавливаются аккуратно и после старта продолжаются (циклы — следующим кругом).
+$('restartBtn').onclick = async () => {
+  if (!confirm('Перезапустить приложение? Идущие прогоны остановятся и после перезапуска продолжатся заново (циклы — со следующего круга). Займёт 10–30 секунд.')) return;
+  const b = $('restartBtn');
+  try { await post('api/app/restart'); } catch (e) { alert('Не вышло: ' + e.message); return; }
+  b.disabled = true; b.textContent = 'перезапускаю…';
+  const t0 = Date.now(); let wentDown = false;
+  const wait = setInterval(async () => {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    try {
+      await api('api/system');
+      if (!wentDown && sec < 40) { b.textContent = 'перезапускаю… ' + sec + ' с'; return; }
+      clearInterval(wait); location.reload();
+    } catch (e) { wentDown = true; b.textContent = 'запускаю… ' + sec + ' с'; }
+  }, 2000);
+};
+
 $('rebootBtn').onclick = async () => {
   if (!confirm('Перезагрузить сервер? Идущие прогоны прервутся, панель пропадёт на 1–3 минуты. Циклы после загрузки продолжатся сами со следующего круга.')) return;
   const b = $('rebootBtn');
@@ -746,6 +784,7 @@ async function refresh() {
   else go(h === 'templates' || h === 'proxies' ? h : 'overview');
   setInterval(refresh, 2000);
   refreshSystem(); setInterval(refreshSystem, 3000);
+  refreshNetwork(); setInterval(refreshNetwork, 30000);
   setInterval(() => { if (view === 'templates') loadTemplates(); }, 15000);
   setInterval(() => loadProxies().catch(() => {}), 5000);
 })();

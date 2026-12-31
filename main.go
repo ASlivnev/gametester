@@ -127,10 +127,12 @@ func main() {
 		// Свой компьютер: запуск без параметров (двойной клик, go run ./) — панель видна в локальной сети
 		// (с паролем, см. auth.go), на самом компьютере открывается в браузере без пароля.
 		*serveAddr = "0.0.0.0:8090"
-		go func() {
-			time.Sleep(2 * time.Second)
-			openBrowser("http://localhost:8090/")
-		}()
+		if os.Getenv("GT_RESTARTED") == "" { // после перезапуска кнопкой панель уже открыта
+			go func() {
+				time.Sleep(2 * time.Second)
+				openBrowser("http://localhost:8090/")
+			}()
+		}
 	}
 	if *serveAddr != "" {
 		log.Fatal(serve(*serveAddr, *outDir, *dataDir, *warpProxy, *authSpec, *maxParallel, base))

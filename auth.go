@@ -34,17 +34,18 @@ func isLoopbackHost(host string) bool {
 }
 
 // withAuth оборачивает панель входом по паролю, если она слушает не только 127.0.0.1 (или задан -auth).
-func withAuth(addr, dataDir, spec string, h http.Handler) (http.Handler, error) {
+// Возвращает и логин с паролем (nil — вход не нужен), чтобы панель могла их показать на самом компьютере.
+func withAuth(addr, dataDir, spec string, h http.Handler) (http.Handler, *authCreds, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("адрес панели %q: %w", addr, err)
+		return nil, nil, fmt.Errorf("адрес панели %q: %w", addr, err)
 	}
 	if isLoopbackHost(host) && spec == "" {
-		return h, nil
+		return h, nil, nil
 	}
 	creds, where, err := loadCreds(dataDir, spec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		log.Printf("Локальный доступ: http://localhost:%s", port)
@@ -60,7 +61,7 @@ func withAuth(addr, dataDir, spec string, h http.Handler) (http.Handler, error) 
 	}
 	log.Printf("Вход с других устройств: логин %s, пароль %s (%s); с этого компьютера — без пароля", creds.User, creds.Pass, where)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rh, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && isLoopbackHost(rh) {
+		if fromThisComputer(r) {
 			h.ServeHTTP(w, r) // с этого же компьютера — без пароля
 			return
 		}
@@ -72,7 +73,13 @@ func withAuth(addr, dataDir, spec string, h http.Handler) (http.Handler, error) 
 			return
 		}
 		h.ServeHTTP(w, r)
-	}), nil
+	}), &creds, nil
+}
+
+// fromThisComputer — запрос пришёл с этого же компьютера (127.0.0.1 / ::1).
+func fromThisComputer(r *http.Request) bool {
+	rh, _, err := net.SplitHostPort(r.RemoteAddr)
+	return err == nil && isLoopbackHost(rh)
 }
 
 func loadCreds(dataDir, spec string) (authCreds, string, error) {
