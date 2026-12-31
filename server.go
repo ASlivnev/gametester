@@ -137,7 +137,7 @@ func (s *server) warpUp(fresh bool) bool {
 	return s.warpOK
 }
 
-func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Config) error {
+func serve(addr, runsDir, dataDir, warpProxy, authSpec string, maxParallel int, base Config) error {
 	for _, d := range []string{runsDir, dataDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
@@ -212,8 +212,12 @@ func serve(addr, runsDir, dataDir, warpProxy string, maxParallel int, base Confi
 	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStop)
 	mux.Handle("GET /files/", http.StripPrefix("/files/", http.FileServer(http.Dir(runsDir))))
 
+	handler, err := withAuth(addr, dataDir, authSpec, mux)
+	if err != nil {
+		return err
+	}
 	log.Printf("веб-интерфейс на http://%s, одновременно играют до %d комнат", addr, s.settings.MaxParallel)
-	return http.ListenAndServe(addr, mux)
+	return http.ListenAndServe(addr, handler)
 }
 
 // ---------- комнаты ----------

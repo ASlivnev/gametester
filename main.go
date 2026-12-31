@@ -93,7 +93,8 @@ func main() {
 	// Галочка в панели видна, только пока прокси реально слушает порт.
 	warpProxy := flag.String("warp-proxy", "socks5://127.0.0.1:40000", "адрес прокси WARP (пусто — WARP выключен совсем)")
 	noAds := flag.Bool("no-ads", false, "блокировать рекламные сети")
-	serveAddr := flag.String("serve", "", "запустить веб-интерфейс на этом адресе, например 127.0.0.1:8090")
+	serveAddr := flag.String("serve", "", "запустить веб-интерфейс на этом адресе: 127.0.0.1:8090 — только этот компьютер, 0.0.0.0:8090 — вся локальная сеть")
+	authSpec := flag.String("auth", "", "логин:пароль панели (если панель видна в сети); по умолчанию — admin и случайный пароль из data/auth.json")
 	dataDir := flag.String("data", "data", "папка веб-интерфейса: комнаты, шаблоны игр, настройки")
 	maxParallel := flag.Int("parallel", 2, "сколько комнат могут играть одновременно (по умолчанию; меняется в интерфейсе)")
 	flag.Parse()
@@ -123,15 +124,16 @@ func main() {
 			flag.Usage()
 			os.Exit(2)
 		}
-		// Свой компьютер: запуск без параметров (двойной клик, go run ./) — панель и браузер с ней.
-		*serveAddr = "127.0.0.1:8090"
+		// Свой компьютер: запуск без параметров (двойной клик, go run ./) — панель видна в локальной сети
+		// (с паролем, см. auth.go), на самом компьютере открывается в браузере без пароля.
+		*serveAddr = "0.0.0.0:8090"
 		go func() {
 			time.Sleep(2 * time.Second)
-			openBrowser("http://" + *serveAddr + "/")
+			openBrowser("http://127.0.0.1:8090/")
 		}()
 	}
 	if *serveAddr != "" {
-		log.Fatal(serve(*serveAddr, *outDir, *dataDir, *warpProxy, *maxParallel, base))
+		log.Fatal(serve(*serveAddr, *outDir, *dataDir, *warpProxy, *authSpec, *maxParallel, base))
 	}
 	cfg := base
 	cfg.URL = *url
