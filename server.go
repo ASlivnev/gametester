@@ -218,8 +218,20 @@ func serve(addr, runsDir, dataDir, warpProxy, authSpec string, maxParallel int, 
 	if err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: handler}
+	// 0.0.0.0 — это только IPv4, а «localhost» в браузере на Windows часто сначала идёт на IPv6 (::1).
+	// Дополнительно слушаем [::1] — тоже только этот компьютер, в сеть ничего лишнего не открывается.
+	if host, port, _ := net.SplitHostPort(addr); host == "0.0.0.0" {
+		if ln6, err := net.Listen("tcp6", net.JoinHostPort("::1", port)); err == nil {
+			go srv.Serve(ln6)
+		}
+	}
 	log.Printf("веб-интерфейс на http://%s, одновременно играют до %d комнат", addr, s.settings.MaxParallel)
-	return http.ListenAndServe(addr, handler)
+	return srv.Serve(ln)
 }
 
 // ---------- комнаты ----------

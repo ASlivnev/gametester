@@ -129,7 +129,7 @@ func main() {
 		*serveAddr = "0.0.0.0:8090"
 		go func() {
 			time.Sleep(2 * time.Second)
-			openBrowser("http://127.0.0.1:8090/")
+			openBrowser("http://localhost:8090/")
 		}()
 	}
 	if *serveAddr != "" {

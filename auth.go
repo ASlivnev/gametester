@@ -46,9 +46,19 @@ func withAuth(addr, dataDir, spec string, h http.Handler) (http.Handler, error) 
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range panelURLs(host, port) {
-		log.Printf("панель в сети: %s (логин %s, пароль %s — %s)", u, creds.User, creds.Pass, where)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		log.Printf("Локальный доступ: http://localhost:%s", port)
+		ips := lanIPv4s()
+		for _, ip := range ips {
+			log.Printf("Доступ по сети: http://%s", net.JoinHostPort(ip, port))
+		}
+		if len(ips) == 0 {
+			log.Print("Доступ по сети: адрес в локальной сети не найден — проверьте подключение к роутеру (ipconfig)")
+		}
+	} else {
+		log.Printf("Доступ по сети: http://%s", net.JoinHostPort(host, port))
 	}
+	log.Printf("Вход с других устройств: логин %s, пароль %s (%s); с этого компьютера — без пароля", creds.User, creds.Pass, where)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rh, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && isLoopbackHost(rh) {
 			h.ServeHTTP(w, r) // с этого же компьютера — без пароля
@@ -96,19 +106,48 @@ func randomPassword(n int) string {
 	return string(b)
 }
 
-// panelURLs — по каким адресам панель видна с других устройств: для 0.0.0.0 — все адреса компьютера в локальной сети.
-func panelURLs(host, port string) []string {
-	if host != "" && host != "0.0.0.0" && host != "::" {
-		return []string{"http://" + net.JoinHostPort(host, port) + "/"}
-	}
+// virtualIface — имена виртуальных адаптеров и VPN (Windows: «vEthernet (WSL)», «VirtualBox Host-Only Network»,
+// «Tailscale», «CloudflareWARP»…; Linux/macOS: docker0, veth…, tun0, utun…). Их адреса с MacBook не открыть.
+var virtualIface = []string{
+	"vethernet", "hyper-v", "wsl", "virtualbox", "vmware", "vmnet", "vbox", "docker", "br-", "veth", "virbr",
+	"tailscale", "zerotier", "wireguard", "wg", "tun", "tap", "utun", "openvpn", "cloudflare", "warp",
+	"npcap", "loopback", "bluetooth", "radmin", "hamachi", "nordlynx", "proton", "awdl", "llw", "bridge",
+}
+
+// lanIPv4s — адреса компьютера в домашней сети: IPv4 включённых физических адаптеров из частных диапазонов
+// (192.168/16, 10/8, 172.16/12), без loopback, 169.254.* (адрес не получен), 100.64/10 (Tailscale и т. п.)
+// и без виртуальных адаптеров и VPN. Сервер к ним не привязан (слушает 0.0.0.0) — это только подсказка, куда заходить.
+func lanIPv4s() []string {
+	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
 	var out []string
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		ipn, ok := a.(*net.IPNet)
-		if !ok || ipn.IP.To4() == nil || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() {
+	ifaces, _ := net.Interfaces()
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		out = append(out, "http://"+net.JoinHostPort(ipn.IP.String(), port)+"/")
+		name := strings.ToLower(ifc.Name)
+		skip := false
+		for _, v := range virtualIface {
+			if strings.HasPrefix(name, v) || (len(v) > 3 && strings.Contains(name, v)) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipn.IP.To4()
+			if ip == nil || !ip.IsPrivate() || ip.IsLinkLocalUnicast() || cgnat.Contains(ip) {
+				continue
+			}
+			out = append(out, ip.String())
+		}
 	}
 	return out
 }
