@@ -295,12 +295,19 @@ func Run(cfg Config, lg *log.Logger, stop <-chan struct{}) (res Result) {
 
 	start := time.Now()
 	lg.Printf("открываю %s", cfg.URL)
+	// Ждём только HTML (domcontentloaded), а не «load»: порталы и медленные прокси догружают картинки и рекламу
+	// минутами, и «load» может не наступить вовсе. Готова ли игра — решает ожидание canvas дальше.
 	if _, err := page.Goto(cfg.URL, playwright.PageGotoOptions{
-		WaitUntil: playwright.WaitUntilStateLoad,
+		WaitUntil: playwright.WaitUntilStateDomcontentloaded,
 		Timeout:   playwright.Float(float64(cfg.LoadTimeout.Milliseconds())),
 	}); err != nil {
-		res.Err = fmt.Errorf("открытие страницы: %w", err)
-		return
+		// Тайм-аут, но страница уже открылась (адрес сменился) — не провал: продолжаем ждать игру.
+		// Сетевые ошибки (прокси не отвечает, сайт недоступен) — провал сразу.
+		if u := page.URL(); !errors.Is(err, playwright.ErrTimeout) || u == "" || u == "about:blank" {
+			res.Err = fmt.Errorf("открытие страницы: %w", err)
+			return
+		}
+		lg.Printf("страница не догрузилась за %s — продолжаю, жду игру", cfg.LoadTimeout)
 	}
 	go r.ads.loop(done) // cookies и реклама могут появиться ещё до загрузки игры
 	r.keys = cfg.Keys
