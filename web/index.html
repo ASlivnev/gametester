@@ -36,13 +36,19 @@
   input[type=url], input[type=text], textarea, select.field { width: 100%; background: #12141a; color: #e3e5ea; border: 1px solid #343946; border-radius: 6px; padding: 8px 10px; font: inherit; }
   textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; min-height: 140px; resize: vertical; }
   label { display: flex; align-items: center; gap: 6px; margin: 8px 0; color: #aab0c0; }
+  label[hidden] { display: none; }
   details summary { cursor: pointer; color: #aab0c0; margin: 10px 0 6px; }
   button { background: #3b82f6; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
   button:hover { filter: brightness(1.1); }
   button.danger { background: #b93a3a; }
   button.ghost { background: #2a2e37; font-weight: 400; padding: 5px 10px; }
   button:disabled { opacity: .5; cursor: default; }
-  .err { color: #f87171; min-height: 1em; margin-top: 6px; }
+  .notice { display: flex; gap: 9px; margin: 10px 0 6px; padding: 9px 11px; border-radius: 6px; border-left: 3px solid #60a5fa; background: #1b2c45; color: #bfdbfe; overflow-wrap: anywhere; }
+  .notice:empty { display: none; }
+  .notice::before { content: "i"; flex: none; width: 16px; height: 16px; margin-top: 1px; border: 1.5px solid currentColor; border-radius: 50%; text-align: center; font: bold 13px/16px system-ui; }
+  .notice[role=alert] { border-color: #f87171; background: #3b222a; color: #fecaca; }
+  .notice[role=alert]::before { content: "!"; }
+  .log-error { color: #fca5a5; background: #3b222a; }
   .muted { color: #8a90a0; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   .row a { color: #93b4ff; word-break: break-all; }
@@ -122,7 +128,11 @@
     <h3 id="sysTitle">Ресурсы сервера</h3>
     <div id="sysBox" class="sys"><span class="muted">загрузка…</span></div>
     <div class="sys">
-      <button id="restartBtn" class="ghost" style="width:100%;margin-top:10px">↻ Перезапустить приложение</button>
+      <label style="margin-top:16px" title="При старте приложения восстановить активные прогоны и очереди всех комнат с их настройками">
+        <input id="autoRestart" type="checkbox" checked> Восстанавливать комнаты при запуске приложения
+      </label>
+      <div class="notice" role="alert" id="restartErr"></div>
+      <button id="restartBtn" class="ghost" style="width:100%">↻ Перезапустить приложение</button>
       <button id="rebootBtn" class="danger" style="width:100%;margin-top:8px">⟳ Перезагрузить сервер</button>
     </div>
   </nav>
@@ -154,7 +164,8 @@
             </div>
             <div id="r-form"></div>
             <div style="margin-top:12px"><button id="r-start">▶ Запустить в этой комнате</button></div>
-            <div class="err" id="r-err"></div>
+            <div class="notice" role="status" id="r-info"></div>
+            <div class="notice" role="alert" id="r-err"></div>
           </div>
           <div class="card">
             <h2>Прогоны комнаты</h2>
@@ -176,7 +187,8 @@
               <button class="ghost" id="dRerun">↻ Повторить</button>
             </div>
             <div class="row muted" id="dMeta"></div>
-            <div class="err" id="dError"></div>
+            <div class="notice" role="alert" id="dError"></div>
+            <div class="notice" role="status" id="dInfo"></div>
             <div class="tabs">
               <button class="ghost on" data-tab="log">Лог прогона</button>
               <button class="ghost" data-tab="console">Консоль браузера</button>
@@ -200,7 +212,8 @@
           <button id="t-save">💾 Сохранить шаблон</button>
           <button class="ghost" id="t-cancel" hidden>Отмена</button>
         </div>
-        <div class="err" id="t-err"></div>
+        <div class="notice" role="status" id="t-info"></div>
+        <div class="notice" role="alert" id="t-err"></div>
         <div class="muted">У каждого шаблона своё обучение бота. Если бот уже учился на этой ссылке — опыт переносится в шаблон.</div>
       </div>
       <div class="tpls" id="tplList"></div>
@@ -218,10 +231,11 @@
           <button class="ghost" id="p-dead">Удалить нерабочие</button>
           <button class="ghost" id="p-all">🗑 Удалить все</button>
         </div>
-        <div class="err" id="p-err"></div>
+        <div class="notice" role="status" id="p-info"></div>
+        <div class="notice" role="alert" id="p-err"></div>
         <div class="muted" id="p-status"></div>
         <div class="muted" style="margin-top:4px;font-size:12px">Пароли хранятся только на сервере и в панель не отдаются. Проверка: внешний IP и страна через прокси, затем — открываются ли Яндекс Игры.
-          В запуске прогона прокси выбирается один раз и держится весь прогон (и весь цикл). «По разу через каждый рабочий» ставит в очередь комнаты по одному разовому прогону на каждый прокси.</div>
+          «Все рабочие прокси» — по одному прогону через каждый в случайном порядке. С галочкой «Гонять по кругу» после каждого полного прохода список перемешивается заново.</div>
       </div>
       <div class="card">
         <h2>Список</h2>
@@ -245,6 +259,10 @@ async function api(path, opts) {
   return data;
 }
 const post = (path, body, method = 'POST') => api(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+function feedback(p, { info = '', error = '' } = {}) {
+  $(p + '-info').textContent = info;
+  $(p + '-err').textContent = error;
+}
 function fmtTime(t) { return new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
 function badge(el, s) { el.className = 'badge b-' + s; el.textContent = statusText[s] || s; }
 function clock(sec) { sec = Math.max(0, Math.floor(sec)); return [sec / 3600, sec % 3600 / 60, sec % 60].map((n) => String(Math.floor(n)).padStart(2, '0')).join(':'); }
@@ -256,9 +274,11 @@ function sessionText(j) {
   return j.sessionPlannedMinutes ? j.sessionPlannedMinutes + ' мин (из ' + range + ')' : range + ' мин';
 }
 function flags(j) {
-  const px = j.proxyLabel ? '🧭 ' + j.proxyLabel : j.proxyId === 'random' ? '🧭 случайный прокси' : j.proxyId === 'each' ? '🧭 по разу через каждый прокси' : '';
+  const loop = j.loop ? (j.round ? '🔁 круг ' + j.round : '🔁 по кругу') : '';
+  const px = j.proxyLabel ? (j.batch && j.loop ? '🔀 ' : '🧭 ') + j.proxyLabel
+    : j.proxyId === 'random' ? '🧭 случайный прокси' : j.proxyId === 'each' ? '🧭 все рабочие прокси' : '';
   const lang = j.locale === 'auto' ? '🗣 язык по стране прокси' : j.locale ? '🗣 ' + j.locale : '';
-  return [j.loop ? '🔁 круг ' + j.round : '', j.noAds ? '🚫 без рекламы' : '', j.warp && warpOn ? '🌐 WARP' : '', px, lang, j.gameLang ? 'игра на языке: ' + j.gameLang : ''].filter(Boolean).join(' · ');
+  return [loop, j.noAds ? '🚫 без рекламы' : '', j.warp && warpOn ? '🌐 WARP' : '', px, lang, j.gameLang ? 'игра на языке: ' + j.gameLang : ''].filter(Boolean).join(' · ');
 }
 function jobTitle(j) { return j.templateName ? '🗂 ' + j.templateName : j.url; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
@@ -283,10 +303,11 @@ function formHTML(p) {
     <label><input type="checkbox" id="${p}-noAds"> 🚫 Без рекламы</label>
     <label class="warpOpt" ${warpOn ? '' : 'hidden'}><input type="checkbox" id="${p}-warp"> 🌐 Через WARP</label>
     <div class="row" style="margin:8px 0 0">
-      <select class="field psel" id="${p}-proxy" style="flex:1" title="Прокси из раздела «Прокси»"></select>
-      <select class="field lsel" id="${p}-locale" style="flex:1" title="Язык браузера (navigator.language, Accept-Language) и часовой пояс"></select>
+      <select class="field psel" id="${p}-proxy" style="flex:1 1 240px" aria-label="Прокси" title="Прокси из раздела «Прокси»"></select>
+      <select class="field lsel" id="${p}-locale" style="flex:1 1 240px" aria-label="Язык браузера" title="Язык браузера (navigator.language, Accept-Language) и часовой пояс"></select>
     </div>
     <label><input type="checkbox" id="${p}-loop"> 🔁 Гонять по кругу (только без рекламы)</label>
+    <div class="muted" id="${p}-proxyHint" style="margin:-4px 0 6px;font-size:12px" hidden></div>
     <label><input type="checkbox" id="${p}-headless"> Без окна (headless)</label>
     <details>
       <summary>Свой сценарий вместо программы (JSON)</summary>
@@ -301,12 +322,18 @@ function setupForm(p) {
       el.classList.toggle('on', el.querySelector('input').checked && !custom);
       el.classList.toggle('off', custom);
     });
-    if ($(p + '-loop').checked) $(p + '-noAds').checked = true;
-    $(p + '-noAds').disabled = $(p + '-loop').checked;
+    const loop = $(p + '-loop').checked;
+    if (loop) $(p + '-noAds').checked = true;
+    $(p + '-noAds').disabled = loop;
+    const hint = $(p + '-proxyHint');
+    hint.hidden = $(p + '-proxy').value !== 'each';
+    hint.textContent = loop ? 'По одной сессии через каждый рабочий прокси. Перед каждым проходом список перемешивается.'
+      : 'По одному прогону через каждый рабочий прокси в случайном порядке.';
   };
   document.querySelectorAll(`input[name=${p}-prog]`).forEach((r) => r.onchange = paint);
   $(p + '-scenario').oninput = paint;
   $(p + '-loop').onchange = paint;
+  $(p + '-proxy').onchange = paint;
   paint();
   return paint;
 }
@@ -341,7 +368,8 @@ function fillForm(p, t) {
   $(p + '-scenario').value = t.scenario ? JSON.stringify(t.scenario, null, 2) : '';
   $(p + '-keys').value = t.keys || '';
   $(p + '-setup').value = t.setup ? JSON.stringify(t.setup, null, 2) : '';
-  $(p + '-proxy').dataset.want = t.proxyId || ''; $(p + '-locale').dataset.want = t.locale || '';
+  $(p + '-proxy').dataset.want = t.batch && t.loop ? 'each' : t.proxyId || '';
+  $(p + '-locale').dataset.want = t.locale || '';
   fillProxySelects();
   painters[p]();
 }
@@ -363,7 +391,7 @@ $('logo').onclick = (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e
 // ---------- комнаты ----------
 function roomInfo(r) {
   const j = r.current;
-  if (r.status === 'running') return `${esc(jobTitle(j))}<br>${esc(programNames[j.program] || '')} · ${progress(j)}${flags(j) ? ' · ' + flags(j) : ''}`;
+  if (r.status === 'running') return `${esc(jobTitle(j))}<br>${esc(programNames[j.program] || '')} · ${progress(j)}${flags(j) ? ' · ' + esc(flags(j)) : ''}`;
   if (r.status === 'waiting') return `${esc(jobTitle(j))}<br>ждёт свободного места (играют ${slots.used} из ${slots.max})`;
   if (r.status === 'queued') return `в очереди: ${r.queued}`;
   if (r.last) return `последний: ${esc(jobTitle(r.last))}<br>${statusText[r.last.status] || r.last.status} · ${fmtTime(r.last.finished)}`;
@@ -415,6 +443,7 @@ async function refreshRooms() {
     document.querySelectorAll('.warpOpt').forEach((el) => el.hidden = !warpOn);
   }
   if ($('slotsMax').value != slots.max) $('slotsMax').value = slots.max;
+  if (!$('autoRestart').disabled) $('autoRestart').checked = d.autoRestart !== false;
   if (view === 'room' && !rooms.find((r) => r.id === roomId)) return go('overview');
   if (view === 'room') $('roomTitle').textContent = rooms.find((r) => r.id === roomId).name;
   renderRooms();
@@ -446,11 +475,21 @@ $('slotsMax').onchange = async () => {
 };
 
 // ---------- комната ----------
-function openRoom(id) {
+function fillLaunch(launch) {
+  $('r-tpl').value = templates.some((t) => t.id === launch.templateId) ? launch.templateId : '';
+  $('r-saveTpl').hidden = !$('r-tpl').value;
+  fillForm('r', launch);
+}
+async function openRoom(id) {
   selected = null; lastDetail = null; selectedWasActive = false; $('detail').hidden = true; $('runs').innerHTML = '<li class="muted">Пока пусто</li>';
   startLive(id);
-  $('r-err').textContent = '';
+  feedback('r');
+  fillLaunch({});
   refresh();
+  try {
+    const launch = await api('api/rooms/' + id + '/launch');
+    if (roomId === id && launch) fillLaunch(launch);
+  } catch (e) { if (roomId === id) feedback('r', { error: e.message }); }
 }
 // Живой экран: на Linux — noVNC виртуального экрана комнаты (можно играть вручную);
 // без виртуальных экранов (Windows) — трансляция кадров из браузера комнаты, только просмотр.
@@ -482,31 +521,34 @@ function tplOptions(sel, current) {
   sel.value = current || '';
 }
 $('r-tpl').onchange = () => {
+  feedback('r');
   const t = templates.find((x) => x.id === $('r-tpl').value);
   if (t) fillForm('r', t);
   $('r-saveTpl').hidden = !t;
 };
 $('r-start').onclick = async () => {
-  $('r-err').textContent = '';
+  feedback('r');
   try {
     const body = readForm('r'); body.templateId = $('r-tpl').value;
     const j = await post('api/rooms/' + roomId + '/runs', body);
     selected = j.id; refresh();
-    if (j.queued > 1) $('r-err').textContent = `Поставлено ${j.queued} разовых прогонов — по одному на каждый рабочий прокси, идут по очереди.`;
-  } catch (e) { $('r-err').textContent = e.message; }
+    if (j.batch) feedback('r', { info: j.loop ? `Цикл поставлен в очередь. Первый прокси: ${j.proxyLabel}.`
+      : `Прогонов в очереди: ${j.queued}. По одному на каждый рабочий прокси.` });
+  } catch (e) { feedback('r', { error: e.message }); }
 };
 $('r-saveNew').onclick = async () => {
-  $('r-err').textContent = '';
+  feedback('r');
   try {
     const f = readForm('r'); const name = prompt('Название шаблона', ''); if (!name) return;
     const t = await post('api/templates', { ...f, name });
     await loadTemplates(); $('r-tpl').value = t.id; $('r-saveTpl').hidden = false;
-  } catch (e) { $('r-err').textContent = e.message; }
+    feedback('r', { info: `Шаблон «${t.name}» сохранён.` });
+  } catch (e) { feedback('r', { error: e.message }); }
 };
 $('r-saveTpl').onclick = async () => {
   const t = templates.find((x) => x.id === $('r-tpl').value); if (!t) return;
-  try { await post('api/templates/' + t.id, { ...t, ...readForm('r') }, 'PUT'); await loadTemplates(); $('r-err').textContent = ''; alert('Шаблон «' + t.name + '» обновлён'); }
-  catch (e) { $('r-err').textContent = e.message; }
+  try { await post('api/templates/' + t.id, { ...t, ...readForm('r') }, 'PUT'); await loadTemplates(); feedback('r', { info: `Шаблон «${t.name}» обновлён.` }); }
+  catch (e) { feedback('r', { error: e.message }); }
 };
 
 async function refreshRuns() {
@@ -532,7 +574,7 @@ async function refreshDetail() {
   if (selectedWasActive && !active(d.job.status) && d.chainActive && d.chainActive !== selected) { // начался следующий круг
     selected = d.chainActive; d = await api('api/runs/' + encodeURIComponent(selected));
   }
-  selectedWasActive = active(d.job.status); lastDetail = d;
+  selectedWasActive = active(d.job.status) || d.loopPaused; lastDetail = d;
   const j = d.job;
   $('detail').hidden = false;
   badge($('dStatus'), j.waiting ? 'waiting' : j.status);
@@ -548,9 +590,20 @@ async function refreshDetail() {
     j.botActions ? 'действий бота: ' + j.botActions : '', j.headless ? 'headless' : '',
     j.scenario ? 'свой сценарий: ' + j.scenario.length + ' шагов' : 'программа: ' + (programNames[j.program] || ''),
   ].filter(Boolean).join(' · ');
-  $('dError').textContent = (j.error || '') + (d.loopPaused ? ' — следующий круг через минуту' : '');
+  const error = j.error || '', info = d.loopPaused ? 'Пауза перед следующим кругом. Цикл продолжится автоматически.' : '';
+  if ($('dError').textContent !== error) $('dError').textContent = error;
+  if ($('dInfo').textContent !== info) $('dInfo').textContent = info;
   const pre = $('dLog'), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 5;
-  pre.textContent = (tab === 'log' ? d.log : d.console) || '—';
+  const text = (tab === 'log' ? d.log : d.console) || '—';
+  if (pre.textContent !== text) {
+    const parts = text.split(/(^(?:\d\d:\d\d:\d\d ОШИБКА:|\[(?:error|pageerror)\]).*)/gm);
+    pre.replaceChildren(...parts.map((part, i) => {
+      if (i % 2 === 0) return part;
+      const line = document.createElement('span');
+      line.className = 'log-error'; line.textContent = part;
+      return line;
+    }));
+  }
   if (atBottom) pre.scrollTop = pre.scrollHeight;
   const shots = $('dShots'), key = j.id + ':' + d.screenshots.join(',');
   if (shots.dataset.key !== key) {
@@ -571,10 +624,7 @@ $('dStop').onclick = async () => {
 };
 $('dRerun').onclick = () => {
   if (!lastDetail) return;
-  const j = lastDetail.job;
-  $('r-tpl').value = templates.find((t) => t.id === j.templateId) ? j.templateId : '';
-  $('r-saveTpl').hidden = !$('r-tpl').value;
-  fillForm('r', j); $('r-start').click();
+  fillLaunch(lastDetail.job); $('r-start').click();
 };
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   tab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b)); refreshDetail();
@@ -596,31 +646,33 @@ async function loadTemplates() {
     c.innerHTML = `
       <div class="name">🗂 ${esc(t.name)}</div>
       <div class="row" style="margin:4px 0"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a></div>
-      <div class="muted">${esc(programNames[t.program] || '')} · ${sessionText(t)}${flags(t) ? ' · ' + flags(t).replace('круг undefined', 'по кругу') : ''}${t.scenario ? ' · свой сценарий' : ''}${t.setup ? ' · подготовка: ' + t.setup.length + ' шагов' : ''}${t.keys ? ' · клавиши: ' + esc(t.keys) : ''}</div>
+      <div class="muted">${esc(programNames[t.program] || '')} · ${sessionText(t)}${flags(t) ? ' · ' + esc(flags(t)) : ''}${t.scenario ? ' · свой сценарий' : ''}${t.setup ? ' · подготовка: ' + t.setup.length + ' шагов' : ''}${t.keys ? ' · клавиши: ' + esc(t.keys) : ''}</div>
       ${t.note ? `<div class="muted" style="margin-top:4px">${esc(t.note)}</div>` : ''}
       <div class="learn"><b>Обучение бота</b>${learn}</div>
       <div class="row"><select class="field rsel" style="flex:1"></select><button class="run">▶ Запустить</button></div>
+      <div class="notice" role="alert"></div>
       <div class="row"><button class="ghost ed">✎ Изменить</button><button class="ghost rs">⟲ Сбросить обучение</button><button class="ghost dl">🗑 Удалить</button></div>`;
     const sel = c.querySelector('.rsel');
     for (const r of rooms) sel.append(new Option(r.name + (r.status === 'idle' ? '' : ' — ' + statusText[r.status]), r.id));
     c.querySelector('.run').onclick = async () => {
-      try { await post('api/rooms/' + sel.value + '/runs', { ...t, templateId: t.id }); go('room', sel.value); } catch (e) { alert(e.message); }
+      try { await post('api/rooms/' + sel.value + '/runs', { ...t, templateId: t.id }); go('room', sel.value); }
+      catch (e) { c.querySelector('[role=alert]').textContent = e.message; }
     };
-    c.querySelector('.ed').onclick = () => { editingTpl = t; $('t-name').value = t.name; $('t-note').value = t.note || ''; fillForm('t', t); $('tEditorTitle').textContent = 'Изменить шаблон «' + t.name + '»'; $('t-cancel').hidden = false; window.scrollTo(0, 0); };
+    c.querySelector('.ed').onclick = () => { feedback('t'); editingTpl = t; $('t-name').value = t.name; $('t-note').value = t.note || ''; fillForm('t', t); $('tEditorTitle').textContent = 'Изменить шаблон «' + t.name + '»'; $('t-cancel').hidden = false; window.scrollTo(0, 0); };
     c.querySelector('.rs').onclick = async () => { if (confirm('Сбросить обучение бота для «' + t.name + '»? Он начнёт с нуля и снова один раз нажмёт rewarded-кнопки.')) { await post('api/templates/' + t.id + '/reset'); loadTemplates(); } };
     c.querySelector('.dl').onclick = async () => { if (confirm('Удалить шаблон «' + t.name + '» вместе с обучением?')) { await api('api/templates/' + t.id, { method: 'DELETE' }); loadTemplates(); } };
     box.append(c);
   }
 }
-function resetEditor() { editingTpl = null; $('t-name').value = ''; $('t-note').value = ''; fillForm('t', {}); $('tEditorTitle').textContent = 'Новый шаблон игры'; $('t-cancel').hidden = true; $('t-err').textContent = ''; }
+function resetEditor() { editingTpl = null; $('t-name').value = ''; $('t-note').value = ''; fillForm('t', {}); $('tEditorTitle').textContent = 'Новый шаблон игры'; $('t-cancel').hidden = true; feedback('t'); }
 $('t-cancel').onclick = resetEditor;
 $('t-save').onclick = async () => {
-  $('t-err').textContent = '';
+  feedback('t');
   try {
     const body = { ...readForm('t'), name: $('t-name').value, note: $('t-note').value };
     if (editingTpl) await post('api/templates/' + editingTpl.id, body, 'PUT'); else await post('api/templates', body);
-    resetEditor(); loadTemplates();
-  } catch (e) { $('t-err').textContent = e.message; }
+    resetEditor(); feedback('t', { info: `Шаблон «${body.name}» сохранён.` }); loadTemplates();
+  } catch (e) { feedback('t', { error: e.message }); }
 };
 
 // ---------- прокси ----------
@@ -632,7 +684,7 @@ function fillProxySelects() {
     sel.innerHTML = '';
     sel.append(new Option('— без прокси —', ''));
     sel.append(new Option(`🎲 случайный рабочий (один на весь прогон / цикл), рабочих: ${ok}`, 'random'));
-    sel.append(new Option(`🔂 по разу через каждый рабочий — ${ok} разовых прогонов`, 'each'));
+    sel.append(new Option(`🔀 Все рабочие прокси (${ok})`, 'each'));
     for (const x of proxies) sel.append(new Option(`${x.ok ? '✅' : x.checked ? '❌' : '⏳'} ${x.host}:${x.port}${x.countryCode ? ' — ' + x.countryCode + (x.city ? ', ' + x.city : '') : ''}`, x.id));
     if (want && ![...sel.options].some((o) => o.value === want)) sel.append(new Option('(прокси удалён из списка)', want));
     sel.value = want;
@@ -677,13 +729,17 @@ async function loadProxies() {
   t.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { await api('api/proxies/' + b.dataset.del, { method: 'DELETE' }); loadProxies(); });
 }
 $('p-add').onclick = async () => {
-  $('p-err').textContent = '';
+  feedback('p');
   try {
     const r = await post('api/proxies', { text: $('p-text').value });
-    $('p-err').textContent = `Добавлено: ${r.added}` + (r.bad && r.bad.length ? `. Не разобрал ${r.bad.length} строк: ${r.bad.slice(0, 3).join(' | ')}` : '') + (r.added ? '. Проверка уже идёт.' : '');
+    const bad = r.bad || [];
+    feedback('p', {
+      info: r.added ? `Добавлено: ${r.added}. Проверка уже идёт.` : bad.length ? '' : 'Новых прокси нет.',
+      error: bad.length ? `Строк с ошибками: ${bad.length}. ${bad.slice(0, 3).join(' | ')}` : '',
+    });
     if (r.added) $('p-text').value = '';
     loadProxies();
-  } catch (e) { $('p-err').textContent = e.message; }
+  } catch (e) { feedback('p', { error: e.message }); }
 };
 $('p-check').onclick = async () => { await post('api/proxies/check'); setTimeout(loadProxies, 500); };
 $('p-dead').onclick = async () => { if (confirm('Удалить все прокси, которые не прошли проверку?')) { await api('api/proxies/dead', { method: 'DELETE' }); loadProxies(); } };
@@ -731,12 +787,32 @@ async function refreshNetwork() {
   } catch (e) { $('netBox').hidden = true; }
 }
 
-// Перезапуск приложения: прогоны останавливаются аккуратно и после старта продолжаются (циклы — следующим кругом).
+// Настройка общая для всех комнат, в том числе при обычном закрытии приложения.
+$('autoRestart').onchange = async () => {
+  const box = $('autoRestart');
+  box.disabled = $('restartBtn').disabled = true;
+  $('restartErr').textContent = '';
+  try {
+    const settings = await post('api/settings', { autoRestart: box.checked }, 'PUT');
+    box.checked = settings.autoRestart;
+  } catch (e) {
+    box.checked = !box.checked;
+    $('restartErr').textContent = e.message;
+  } finally { box.disabled = $('restartBtn').disabled = false; }
+};
+function restartHint() {
+  return $('autoRestart').checked ? 'После запуска восстановятся активные прогоны и очереди всех комнат.'
+    : 'Автовосстановление выключено. Прогоны остановятся, очереди очистятся.';
+}
 $('restartBtn').onclick = async () => {
-  if (!confirm('Перезапустить приложение? Идущие прогоны остановятся и после перезапуска продолжатся заново (циклы — со следующего круга). Займёт 10–30 секунд.')) return;
+  if (!confirm(`Перезапустить приложение? ${restartHint()} Займёт 10–30 секунд.`)) return;
   const b = $('restartBtn');
-  try { await post('api/app/restart'); } catch (e) { alert('Не вышло: ' + e.message); return; }
-  b.disabled = true; b.textContent = 'перезапускаю…';
+  b.disabled = $('autoRestart').disabled = true;
+  try { await post('api/app/restart'); } catch (e) {
+    b.disabled = $('autoRestart').disabled = false;
+    $('restartErr').textContent = e.message; return;
+  }
+  b.textContent = 'перезапускаю…';
   const t0 = Date.now(); let wentDown = false;
   const wait = setInterval(async () => {
     const sec = Math.round((Date.now() - t0) / 1000);
@@ -749,7 +825,7 @@ $('restartBtn').onclick = async () => {
 };
 
 $('rebootBtn').onclick = async () => {
-  if (!confirm('Перезагрузить сервер? Идущие прогоны прервутся, панель пропадёт на 1–3 минуты. Циклы после загрузки продолжатся сами со следующего круга.')) return;
+  if (!confirm(`Перезагрузить сервер? Панель пропадёт на 1–3 минуты. ${restartHint()}`)) return;
   const b = $('rebootBtn');
   try { await post('api/system/reboot'); } catch (e) { alert('Не вышло: ' + e.message); return; }
   b.disabled = true; b.textContent = 'перезагружаю…';

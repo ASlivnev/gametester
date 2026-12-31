@@ -1,15 +1,14 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"time"
 )
 
@@ -41,51 +40,74 @@ func (s *server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// loopActive — у цикла уже есть идущий или ждущий круг.
-func (s *server) loopActive(loopID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, o := range s.jobs {
-		if o.Loop && o.active() && o.LoopID == loopID {
-			return true
-		}
-	}
-	return false
-}
-
 // restartFile — что продолжить после перезапуска: id прогонов, которые шли или ждали в очереди.
 const restartFile = "restart.json"
 
 func (s *server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if err := s.prepareRestart(); err != nil {
+		httpError(w, http.StatusInternalServerError, "не удалось подготовить перезапуск: %v", err)
+		return
+	}
 	log.Printf("перезапуск приложения по кнопке в панели (%s)", r.RemoteAddr)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	go s.restart()
 }
 
-// restart: запоминает идущие и ждущие прогоны, аккуратно их останавливает (браузеры закрываются),
-// и перезапускает процесс. Под systemd (сервер) — просто выход, systemd поднимет сервис сам (Restart=always);
-// иначе (Windows, ручной запуск) — запуск самого себя с теми же параметрами в той же консоли.
-func (s *server) restart() {
-	time.Sleep(500 * time.Millisecond) // ответ успевает уйти в браузер
+// Записываем снимок до остановки, чтобы не потерять очередь и циклы в паузе.
+func (s *server) prepareRestart() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.restarting {
+		return fmt.Errorf("перезапуск уже идёт")
+	}
 	var ids []string
-	for _, j := range s.jobs {
-		if j.active() {
-			ids = append(ids, j.ID)
+	if s.settings.AutoRestart {
+		for _, j := range s.jobs {
+			if j.resumable() {
+				ids = append(ids, j.ID)
+			}
 		}
 	}
-	var changed []*Job
-	for id := range s.rooms {
-		changed = append(changed, s.stopRoomJobsLocked(id)...)
-	}
-	s.mu.Unlock()
 	data, _ := json.Marshal(ids)
 	if err := writeFileAtomic(filepath.Join(s.dataDir, restartFile), data); err != nil {
-		log.Printf("перезапуск: не удалось запомнить прогоны: %v", err)
+		return err
 	}
-	for _, j := range changed {
-		s.save(j)
+	s.restarting = true
+	for _, j := range s.jobs {
+		if j.stopLocked() {
+			s.saveLocked(j)
+		}
 	}
+	return nil
+}
+
+func (s *server) readRestartIDs() map[string]bool {
+	path := filepath.Join(s.dataDir, restartFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	os.Remove(path)
+	var ids []string
+	if json.Unmarshal(data, &ids) != nil {
+		return nil
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
+}
+
+// Под systemd — просто выход (Restart=always); иначе запускаем себя с теми же параметрами.
+func (s *server) restart() {
+	time.Sleep(500 * time.Millisecond) // ответ успевает уйти в браузер
+	defer func() {                     // до возврата доходим только при ошибке запуска нового процесса
+		s.mu.Lock()
+		s.restarting = false
+		os.Remove(filepath.Join(s.dataDir, restartFile))
+		s.mu.Unlock()
+	}()
 	// Ждём, пока браузеры закроются (до 25 с).
 	for i := 0; i < 50; i++ {
 		s.mu.Lock()
@@ -121,48 +143,4 @@ func (s *server) restart() {
 		s.srv.Close() // освобождаем порт
 	}
 	os.Exit(0)
-}
-
-// resumeAfterRestart продолжает то, что шло перед перезапуском кнопкой: циклы — следующим кругом,
-// разовые прогоны и очередь — заново. Вызывается из loadJobs.
-func (s *server) resumeAfterRestart() {
-	path := filepath.Join(s.dataDir, restartFile)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	os.Remove(path)
-	var ids []string
-	if json.Unmarshal(data, &ids) != nil {
-		return
-	}
-	sort.Slice(ids, func(a, b int) bool { // сначала последние круги — от них и продолжаем
-		ja, jb := s.jobs[ids[a]], s.jobs[ids[b]]
-		return ja != nil && jb != nil && ja.Created.After(jb.Created)
-	})
-	loops := map[string]bool{}
-	for _, id := range ids {
-		j := s.jobs[id]
-		if j == nil {
-			continue
-		}
-		room := s.room(j.RoomID)
-		if room == nil {
-			continue
-		}
-		n := nextRound(j)
-		if j.Loop {
-			// От одного цикла — один следующий круг. Цикл мог уже продолжиться обычным путём: если его круг
-			// не успел закрыть браузер до выхода, он остался «идёт» и его подхватило продолжение после сбоя.
-			if loops[n.LoopID] || s.loopActive(n.LoopID) {
-				continue
-			}
-			loops[n.LoopID] = true
-		} else {
-			n.Round, n.LoopID = j.Round, j.LoopID
-		}
-		if nj, err := s.enqueue(room, n); err == nil {
-			log.Printf("после перезапуска продолжено: «%s» в комнате «%s» (%s)", cmp.Or(j.TemplateName, j.URL), room.Name, nj.ID)
-		}
-	}
 }

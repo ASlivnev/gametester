@@ -128,6 +128,44 @@ func (ps *proxyStore) working() []Proxy {
 	return out
 }
 
+// shuffledWorking перемешивает копию списка отдельно для каждого запуска и прохода.
+// На стыке проходов не повторяем последний прокси, если есть выбор.
+func (ps *proxyStore) shuffledWorking(last string) []Proxy {
+	list := ps.working()
+	rand.Shuffle(len(list), func(i, j int) { list[i], list[j] = list[j], list[i] })
+	if len(list) > 1 && list[0].ID == last {
+		i := 1 + rand.IntN(len(list)-1)
+		list[0], list[i] = list[i], list[0]
+	}
+	return list
+}
+
+func proxyIDs(list []Proxy) []string {
+	ids := make([]string, len(list))
+	for i, p := range list {
+		ids[i] = p.ID
+	}
+	return ids
+}
+
+// nextShuffled пропускает удалённые и нерабочие прокси. В истории храним только
+// оставшиеся id, чтобы после перезапуска продолжить тот же проход без повторов.
+func (ps *proxyStore) nextShuffled(j *Job) Proxy {
+	for len(j.ProxyQueue) > 0 {
+		id := j.ProxyQueue[0]
+		j.ProxyQueue = j.ProxyQueue[1:]
+		if p, ok := ps.get(id); ok && p.OK {
+			return p
+		}
+	}
+	list := ps.shuffledWorking(j.ProxyID)
+	if len(list) == 0 {
+		return Proxy{}
+	}
+	j.ProxyQueue = proxyIDs(list[1:])
+	return list[0]
+}
+
 // nextWorking — следующий за текущим рабочий прокси по порядку списка (по кругу), не сам текущий.
 func (ps *proxyStore) nextWorking(cur string) (Proxy, bool) {
 	ps.mu.Lock()
