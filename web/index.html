@@ -485,7 +485,7 @@ $('r-start').onclick = async () => {
     const body = readForm('r'); body.templateId = $('r-tpl').value;
     const j = await post('api/rooms/' + roomId + '/runs', body);
     selected = j.id; refresh();
-    if (j.batch > 1) $('r-err').textContent = `Поставлено ${j.batch} разовых прогонов — по одному на каждый рабочий прокси, идут по очереди.`;
+    if (j.queued > 1) $('r-err').textContent = `Поставлено ${j.queued} разовых прогонов — по одному на каждый рабочий прокси, идут по очереди.`;
   } catch (e) { $('r-err').textContent = e.message; }
 };
 $('r-saveNew').onclick = async () => {

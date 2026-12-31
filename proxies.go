@@ -128,6 +128,26 @@ func (ps *proxyStore) working() []Proxy {
 	return out
 }
 
+// nextWorking — следующий за текущим рабочий прокси по порядку списка (по кругу), не сам текущий.
+func (ps *proxyStore) nextWorking(cur string) (Proxy, bool) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	start := 0
+	for i, p := range ps.list {
+		if p.ID == cur {
+			start = i + 1
+			break
+		}
+	}
+	for k := 0; k < len(ps.list); k++ {
+		p := ps.list[(start+k)%len(ps.list)]
+		if p.OK && p.ID != cur {
+			return *p, true
+		}
+	}
+	return Proxy{}, false
+}
+
 func (ps *proxyStore) random() (Proxy, bool) {
 	w := ps.working()
 	if len(w) == 0 {

@@ -52,6 +52,8 @@ type Job struct {
 	Warp          bool       `json:"warp"`
 	ProxyID       string     `json:"proxyId,omitempty"`    // прокси из списка (фиксирован на весь цикл)
 	ProxyLabel    string     `json:"proxyLabel,omitempty"` // «ip:port (RU, Moscow)» — для панели
+	ProxyTry      int        `json:"proxyTry,omitempty"`   // разовый прогон: сколько раз уже сменили прокси после незагрузки
+	Batch         bool       `json:"batch,omitempty"`      // из «по разу через каждый прокси»
 	Locale        string     `json:"locale,omitempty"`     // язык браузера: ru-RU, en-US…; «auto» — по стране прокси
 	GameLang      string     `json:"gameLang,omitempty"`   // язык, который увидела игра (Yandex SDK / lang страницы)
 	Loop          bool       `json:"loop"`                 // после окончания сразу запустить следующий круг
@@ -797,6 +799,24 @@ func (s *server) runJob(room *Room, j *Job) {
 	if res.Err != nil {
 		lg.Printf("ОШИБКА: %v", res.Err)
 	}
+	// Цикл через прокси, игра не загрузилась — следующий круг через следующий рабочий прокси из списка.
+	// Пока игра грузится, прокси цикла не меняется.
+	// Разовый прогон — так же, но не больше 3 повторов подряд; «по разу через каждый» не повторяется:
+	// там неудача на прокси — это и есть результат проверки.
+	var switchTo *Proxy
+	retryOnce := !j.Loop && !j.Batch && j.ProxyTry < 3
+	if (j.Loop || retryOnce) && j.ProxyID != "" && res.Err != nil && res.LoadTime == 0 && !res.Stopped && !j.stopRequested {
+		if p, ok := s.proxies.nextWorking(j.ProxyID); ok {
+			switchTo = &p
+			if j.Loop {
+				lg.Printf("игра не загрузилась через %s — следующий круг через %s", j.ProxyLabel, p.Label())
+			} else {
+				lg.Printf("игра не загрузилась через %s — повторяю через %s (попытка %d из 3)", j.ProxyLabel, p.Label(), j.ProxyTry+1)
+			}
+		} else if j.Loop {
+			lg.Print("игра не загрузилась, другого рабочего прокси нет — следующий круг через тот же")
+		}
+	}
 	logFile.Close()
 
 	finished := time.Now()
@@ -821,6 +841,15 @@ func (s *server) runJob(room *Room, j *Job) {
 	s.mu.Unlock()
 	s.save(j)
 
+	if !j.Loop && switchTo != nil && roomAlive { // разовый прогон — повтор через другой прокси
+		n := nextRound(j)
+		n.Round, n.LoopID = j.Round, j.LoopID
+		n.ProxyID, n.ProxyLabel, n.ProxyTry = switchTo.ID, switchTo.Label(), j.ProxyTry+1
+		time.Sleep(5 * time.Second)
+		if _, err := s.enqueue(room, n); err != nil {
+			log.Printf("%s: повтор через другой прокси не поставлен: %v", j.ID, err)
+		}
+	}
 	if next { // «гонять по кругу»: тот же прогон заново, пока не нажали «Стоп»
 		if res.Err != nil && res.LoadTime == 0 {
 			// Игра даже не загрузилась — не долбим сайт без паузы. «Стоп» во время паузы отменяет следующий круг.
@@ -828,7 +857,11 @@ func (s *server) runJob(room *Room, j *Job) {
 			s.mu.Lock()
 			s.paused[loopID] = room.ID
 			s.mu.Unlock()
-			time.Sleep(time.Minute)
+			pause := time.Minute
+			if switchTo != nil {
+				pause = 10 * time.Second // другой прокси — долго ждать незачем
+			}
+			time.Sleep(pause)
 			s.mu.Lock()
 			cancelled := s.pauseStop[loopID]
 			delete(s.paused, loopID)
@@ -841,7 +874,11 @@ func (s *server) runJob(room *Room, j *Job) {
 				return
 			}
 		}
-		if _, err := s.enqueue(room, nextRound(j)); err != nil {
+		n := nextRound(j)
+		if switchTo != nil {
+			n.ProxyID, n.ProxyLabel = switchTo.ID, switchTo.Label()
+		}
+		if _, err := s.enqueue(room, n); err != nil {
 			log.Printf("%s: следующий круг не поставлен: %v", j.ID, err)
 		}
 	}
@@ -990,7 +1027,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		j := &Job{
 			URL: u.String(), Scenario: steps, Setup: setup, Keys: strings.TrimSpace(req.Keys), Headless: req.Headless, Program: programByID(req.Program).ID,
 			SessionMin: sessionMin, SessionMax: req.SessionMax, Repeat: repeat, NoAds: req.NoAds, Warp: req.Warp, Loop: req.Loop, Round: 1,
-			TemplateID: req.TemplateID, TemplateName: tplName, Locale: req.Locale,
+			TemplateID: req.TemplateID, TemplateName: tplName, Locale: req.Locale, Batch: req.ProxyID == "each",
 		}
 		if p != nil {
 			j.ProxyID, j.ProxyLabel = p.ID, p.Label()
@@ -1020,7 +1057,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, struct {
 		*Job
-		Batch int `json:"batch"` // сколько прогонов поставлено (для «по разу через каждый прокси»)
+		Queued int `json:"queued"` // сколько прогонов поставлено (для «по разу через каждый прокси»)
 	}{first, len(chosen)})
 }
 
