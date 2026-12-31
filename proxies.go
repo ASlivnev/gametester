@@ -32,7 +32,8 @@ type Proxy struct {
 	Port     int       `json:"port"`
 	User     string    `json:"user,omitempty"`
 	Pass     string    `json:"pass,omitempty"`
-	Proto    string    `json:"proto"` // http или socks5; пусто — ещё не определён
+	Proto    string    `json:"proto"`          // http или socks5; пусто — ещё не определён
+	Want     string    `json:"want,omitempty"` // тип, явно указанный в списке (http:// или socks5://)
 	OK       bool      `json:"ok"`
 	Checked  time.Time `json:"checked,omitempty"`
 	Latency  int       `json:"latencyMs,omitempty"`
@@ -74,6 +75,7 @@ type proxyStore struct {
 	checking bool
 	lastRun  time.Time
 	wake     chan struct{}
+	relays   map[string]string // id прокси → адрес локального посредника (SOCKS5 с паролем)
 }
 
 func newProxyStore(path string) *proxyStore {
@@ -251,8 +253,10 @@ func (ps *proxyStore) checkAll() {
 // checkProxy: внешний IP и страна через прокси (сначала как HTTP, потом как SOCKS5), затем — открываются ли Яндекс Игры.
 func checkProxy(p *Proxy) {
 	p.Checked = time.Now()
+	// Всегда сначала HTTP (если тип не задан явно в списке): раньше однажды сработавший SOCKS5 закреплялся,
+	// и прокси, который умеет оба протокола, после одного сбоя HTTP навсегда считался SOCKS5.
 	protos := []string{"http", "socks5"}
-	if p.Proto == "socks5" {
+	if p.Want == "socks5" {
 		protos = []string{"socks5", "http"}
 	}
 	var lastErr error
@@ -424,9 +428,9 @@ func parseProxy(line string) (*Proxy, error) {
 	if scheme, rest, ok := strings.Cut(line, "://"); ok {
 		switch strings.ToLower(scheme) {
 		case "http", "https":
-			p.Proto = "http"
+			p.Proto, p.Want = "http", "http"
 		case "socks5", "socks5h", "socks":
-			p.Proto = "socks5"
+			p.Proto, p.Want = "socks5", "socks5"
 		default:
 			return nil, fmt.Errorf("неизвестная схема %s", scheme)
 		}
@@ -453,15 +457,119 @@ func parseProxy(line string) (*Proxy, error) {
 	return p, nil
 }
 
-// browserProxy — адрес прокси для Chromium. Chromium не умеет SOCKS5 с паролем — тогда ошибка.
-func browserProxy(p Proxy) (server string, err error) {
-	if p.Proto == "socks5" {
-		if p.User != "" {
-			return "", errors.New("Chromium не поддерживает SOCKS5 с логином и паролем — нужен HTTP-прокси")
-		}
-		return "socks5://" + p.addr(), nil
+// browserServer — как подключить Chromium к прокси: адрес и логин/пароль для Playwright.
+// Chromium не умеет SOCKS5 с паролем — для такого прокси поднимается локальный посредник
+// (127.0.0.1, без пароля), который сам входит в прокси с логином и паролем.
+func (ps *proxyStore) browserServer(p Proxy) (server, user, pass string, err error) {
+	switch {
+	case p.Proto != "socks5":
+		return "http://" + p.addr(), p.User, p.Pass, nil
+	case p.User == "":
+		return "socks5://" + p.addr(), "", "", nil
 	}
-	return "http://" + p.addr(), nil
+	addr, err := ps.relayFor(p.ID)
+	if err != nil {
+		return "", "", "", fmt.Errorf("посредник для SOCKS5: %w", err)
+	}
+	return "socks5://" + addr, "", "", nil
+}
+
+// relayFor — адрес локального посредника для SOCKS5-прокси с паролем (один на прокси, живёт до конца работы).
+// Слушает только 127.0.0.1 — снаружи к нему не подключиться.
+func (ps *proxyStore) relayFor(id string) (string, error) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	if a, ok := ps.relays[id]; ok {
+		return a, nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	if ps.relays == nil {
+		ps.relays = map[string]string{}
+	}
+	ps.relays[id] = ln.Addr().String()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go ps.relayConn(c, id)
+		}
+	}()
+	return ps.relays[id], nil
+}
+
+// relayConn — одно соединение браузера: SOCKS5 без пароля на входе, CONNECT через прокси с паролем на выходе.
+func (ps *proxyStore) relayConn(c net.Conn, id string) {
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(30 * time.Second))
+	fail := func(code byte) { c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0}) }
+	h := make([]byte, 2)
+	if _, err := io.ReadFull(c, h); err != nil || h[0] != 5 {
+		return
+	}
+	if _, err := io.ReadFull(c, make([]byte, h[1])); err != nil {
+		return
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(c, req); err != nil {
+		return
+	}
+	if req[1] != 1 { // только CONNECT
+		fail(7)
+		return
+	}
+	var host string
+	switch req[3] {
+	case 1, 4:
+		b := make([]byte, map[byte]int{1: 4, 4: 16}[req[3]])
+		if _, err := io.ReadFull(c, b); err != nil {
+			return
+		}
+		host = net.IP(b).String()
+	case 3:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(c, l); err != nil {
+			return
+		}
+		b := make([]byte, l[0])
+		if _, err := io.ReadFull(c, b); err != nil {
+			return
+		}
+		host = string(b)
+	default:
+		fail(8)
+		return
+	}
+	pb := make([]byte, 2)
+	if _, err := io.ReadFull(c, pb); err != nil {
+		return
+	}
+	p, ok := ps.get(id)
+	if !ok {
+		fail(1)
+		return
+	}
+	up, err := socks5Dial(context.Background(), &p, net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(pb)))), 20*time.Second)
+	if err != nil {
+		fail(5)
+		return
+	}
+	defer up.Close()
+	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	c.SetDeadline(time.Time{})
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(up, c); done <- struct{}{} }()
+	go func() { io.Copy(c, up); done <- struct{}{} }()
+	<-done // одна сторона закрылась — закрываем обе (defer)
 }
 
 // Языки браузера для проверки локализации и часовой пояс по умолчанию для каждого.

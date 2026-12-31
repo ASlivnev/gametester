@@ -733,10 +733,10 @@ func (s *server) runJob(room *Room, j *Job) {
 	if j.ProxyID != "" {
 		if p, ok := s.proxies.get(j.ProxyID); !ok {
 			prepErr = fmt.Errorf("прокси %s удалён из списка", j.ProxyLabel)
-		} else if server, err := browserProxy(p); err != nil {
+		} else if server, user, pass, err := s.proxies.browserServer(p); err != nil {
 			prepErr = err
 		} else {
-			cfg.Proxy, cfg.ProxyUser, cfg.ProxyPass, cfg.Timezone, cfg.ListProxy = server, p.User, p.Pass, p.Timezone, true
+			cfg.Proxy, cfg.ProxyUser, cfg.ProxyPass, cfg.Timezone, cfg.ListProxy = server, user, pass, p.Timezone, true
 			proxyNote = fmt.Sprintf("прокси %s, внешний IP %s", p.Label(), p.IP)
 			if !p.OK {
 				proxyNote += " — при последней проверке НЕ работал: " + p.Error
@@ -980,12 +980,6 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if len(chosen) > 0 && req.Warp {
 		httpError(w, http.StatusBadRequest, "выбери что-то одно: WARP или прокси")
 		return
-	}
-	for _, p := range chosen {
-		if _, err := browserProxy(p); err != nil {
-			httpError(w, http.StatusBadRequest, "%s: %v", p.addr(), err)
-			return
-		}
 	}
 
 	mk := func(p *Proxy) *Job {
