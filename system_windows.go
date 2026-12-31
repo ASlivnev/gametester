@@ -68,12 +68,10 @@ func (m *sysMonitor) sample() {
 	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms))); r != 0 {
 		st.MemTotal = int(ms.TotalPhys >> 20)
 		st.MemUsed = int((ms.TotalPhys - ms.AvailPhys) >> 20)
-		// Файл подкачки: «выделяемая» память сверх физической.
-		if ms.TotalPageFile > ms.TotalPhys {
-			st.SwapTotal = int((ms.TotalPageFile - ms.TotalPhys) >> 20)
-			used := int64(ms.TotalPageFile-ms.AvailPageFile) - int64(ms.TotalPhys-ms.AvailPhys)
-			st.SwapUsed = int(max(used, 0) >> 20)
-		}
+		// Выделенная память (commit) и её предел (ОЗУ + файл подкачки). Когда выделено упирается в предел,
+		// Windows отказывает в памяти и вкладки Chromium падают — это важнее «занятой» физической памяти.
+		st.CommitTotal = int(ms.TotalPageFile >> 20)
+		st.CommitUsed = int((ms.TotalPageFile - ms.AvailPageFile) >> 20)
 	}
 	dir, _ := os.Getwd()
 	root := filepath.VolumeName(dir) + `\`

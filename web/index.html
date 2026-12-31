@@ -694,6 +694,8 @@ async function refreshSystem() {
     let h = meter('CPU (' + s.cores + ' ' + (s.cores === 1 ? 'ядро' : s.cores < 5 ? 'ядра' : 'ядер') + ')', s.cpu, s.cpu.toFixed(0) + '%');
     h += meter('Память', 100 * s.memUsedMb / s.memTotalMb, gb(s.memUsedMb) + ' / ' + gb(s.memTotalMb));
     if (s.swapTotalMb) h += meter('Подкачка', 100 * s.swapUsedMb / s.swapTotalMb, gb(s.swapUsedMb) + ' / ' + gb(s.swapTotalMb));
+    if (s.commitTotalMb) h += meter('Выделено (предел)', 100 * s.commitUsedMb / s.commitTotalMb, gb(s.commitUsedMb) + ' / ' + gb(s.commitTotalMb)) +
+      (s.commitUsedMb / s.commitTotalMb >= 0.9 ? '<div class="m" style="color:#f87171">Память почти кончилась — вкладки с играми будут падать. Увеличьте файл подкачки или уменьшите число комнат.</div>' : '');
     h += meter('Диск', 100 * s.diskUsedMb / s.diskTotalMb, gb(s.diskUsedMb) + ' / ' + gb(s.diskTotalMb));
     if (s.hasLoad) h += `<div class="lbl"><span>Нагрузка</span><span>${s.load.map((x) => x.toFixed(2)).join(' ')}</span></div>`;
     $('sysTitle').textContent = s.os === 'linux' ? 'Ресурсы сервера' : 'Ресурсы компьютера';

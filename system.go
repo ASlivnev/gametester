@@ -30,21 +30,24 @@ type roomUsage struct {
 }
 
 type sysStats struct {
-	At        time.Time   `json:"at"`
-	Cores     int         `json:"cores"`
-	CPU       float64     `json:"cpu"` // % всех ядер
-	Load      [3]float64  `json:"load"`
-	MemTotal  int         `json:"memTotalMb"`
-	MemUsed   int         `json:"memUsedMb"` // без кэша, который система отдаст при нехватке
-	SwapTotal int         `json:"swapTotalMb"`
-	SwapUsed  int         `json:"swapUsedMb"`
-	DiskTotal int         `json:"diskTotalMb"`
-	DiskUsed  int         `json:"diskUsedMb"`
-	Rooms     []roomUsage `json:"rooms"`
-	Top       []procInfo  `json:"top"`
-	OS        string      `json:"os"`        // linux, windows…
-	HasLoad   bool        `json:"hasLoad"`   // есть load average (только Linux)
-	CanReboot bool        `json:"canReboot"` // кнопка «Перезагрузить сервер» работает (Linux + sudoers)
+	At        time.Time  `json:"at"`
+	Cores     int        `json:"cores"`
+	CPU       float64    `json:"cpu"` // % всех ядер
+	Load      [3]float64 `json:"load"`
+	MemTotal  int        `json:"memTotalMb"`
+	MemUsed   int        `json:"memUsedMb"` // без кэша, который система отдаст при нехватке
+	SwapTotal int        `json:"swapTotalMb"`
+	SwapUsed  int        `json:"swapUsedMb"`
+	// Windows: выделенная память и её предел (ОЗУ + файл подкачки)
+	CommitTotal int         `json:"commitTotalMb,omitempty"`
+	CommitUsed  int         `json:"commitUsedMb,omitempty"`
+	DiskTotal   int         `json:"diskTotalMb"`
+	DiskUsed    int         `json:"diskUsedMb"`
+	Rooms       []roomUsage `json:"rooms"`
+	Top         []procInfo  `json:"top"`
+	OS          string      `json:"os"`        // linux, windows…
+	HasLoad     bool        `json:"hasLoad"`   // есть load average (только Linux)
+	CanReboot   bool        `json:"canReboot"` // кнопка «Перезагрузить сервер» работает (Linux + sudoers)
 }
 
 type sysMonitor struct {
