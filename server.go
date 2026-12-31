@@ -1035,6 +1035,7 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusBadRequest, "нет рабочих прокси — проверь список в разделе «Прокси»")
 			return
 		}
+		rand.Shuffle(len(chosen), func(a, b int) { chosen[a], chosen[b] = chosen[b], chosen[a] }) // очередь — в случайном порядке
 	default:
 		p, ok := s.proxies.get(req.ProxyID)
 		if !ok {

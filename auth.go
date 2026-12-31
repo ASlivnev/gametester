@@ -83,14 +83,20 @@ func fromThisComputer(r *http.Request) bool {
 }
 
 func loadCreds(dataDir, spec string) (authCreds, string, error) {
+	path := filepath.Join(dataDir, "auth.json")
 	if spec != "" {
 		user, pass, ok := strings.Cut(spec, ":")
 		if !ok || user == "" || pass == "" {
 			return authCreds{}, "", errors.New("-auth: нужно логин:пароль")
 		}
-		return authCreds{user, pass}, "задан флагом -auth", nil
+		// Запоминаем: дальше этот пароль действует и без флага (в git файл не попадает — data/ в .gitignore).
+		c := authCreds{user, pass}
+		data, _ := json.MarshalIndent(c, "", "  ")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return authCreds{}, "", fmt.Errorf("не удалось сохранить пароль панели: %w", err)
+		}
+		return c, "задан флагом -auth и сохранён в " + path, nil
 	}
-	path := filepath.Join(dataDir, "auth.json")
 	var c authCreds
 	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &c) == nil && c.User != "" && c.Pass != "" {
 		return c, "из " + path, nil
